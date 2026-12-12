@@ -35,6 +35,9 @@ type Provider struct {
 	revoked map[string]struct{}
 }
 
+// IDP is an alias for Provider, matching the identity-provider role.
+type IDP = Provider
+
 type claims struct {
 	Subject   string `json:"sub"`
 	IssuedAt  int64  `json:"iat"`

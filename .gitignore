@@ -1,0 +1,12 @@
+# Build output
+/bin/
+/dist/
+
+# Test binaries and coverage
+*.test
+*.out
+coverage.*
+
+# Generated SARIF reports
+/reports/*.sarif
+!/reports/README.md

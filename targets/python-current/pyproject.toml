@@ -1,0 +1,17 @@
+[project]
+name = "mcp-desync-python-current"
+version = "0.1.0"
+description = "Pinned Python MCP SDK reference target for mcp-desync"
+requires-python = "==3.14.11"
+dependencies = [
+    "mcp==2.3.0",           # latest stable as of 2026-12-12
+    "cryptography==51.0.1", # latest stable as of 2026-12-12
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",        # latest stable as of 2026-12-12
+]
+
+[tool.uv]
+package = false

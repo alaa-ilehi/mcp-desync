@@ -25,8 +25,9 @@ var (
 	ErrRevokedToken = errors.New("idp: revoked token")
 )
 
-// Provider is an in-memory identity provider with a per-process Ed25519
-// signing key and revocation set.
+// Provider is an in-memory identity provider with an Ed25519 signing key,
+// which may be process-local or shared through a seed, and a revocation set.
+// Verify-only providers hold just the public key.
 type Provider struct {
 	publicKey  ed25519.PublicKey
 	privateKey ed25519.PrivateKey
@@ -60,10 +61,84 @@ func New() *Provider {
 	}
 }
 
+// NewFromSeed returns a signing provider whose Ed25519 key is derived from
+// seed, which must be ed25519.SeedSize bytes. The same seed always produces the
+// same key, so a token minted in one process can be verified by another process
+// configured with EncodedPublicKey.
+func NewFromSeed(seed []byte) (*Provider, error) {
+	if len(seed) != ed25519.SeedSize {
+		return nil, fmt.Errorf("idp: seed must be %d bytes, got %d", ed25519.SeedSize, len(seed))
+	}
+
+	privateKey := ed25519.NewKeyFromSeed(seed)
+	publicKey, ok := privateKey.Public().(ed25519.PublicKey)
+	if !ok {
+		return nil, errors.New("idp: derived key is not an Ed25519 public key")
+	}
+
+	return &Provider{
+		publicKey:  publicKey,
+		privateKey: privateKey,
+		revoked:    make(map[string]struct{}),
+	}, nil
+}
+
+// NewFromEncodedSeed decodes a raw base64url (unpadded) Ed25519 seed and
+// returns a signing provider.
+func NewFromEncodedSeed(encoded string) (*Provider, error) {
+	seed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("idp: decode seed: %w", err)
+	}
+	return NewFromSeed(seed)
+}
+
+// NewVerifierFromEncodedPublicKey decodes a raw base64url (unpadded) Ed25519
+// public key and returns a verify-only provider. The returned provider cannot
+// issue tokens.
+func NewVerifierFromEncodedPublicKey(encoded string) (*Provider, error) {
+	publicKey, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, fmt.Errorf("idp: decode public key: %w", err)
+	}
+	if len(publicKey) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("idp: public key must be %d bytes, got %d", ed25519.PublicKeySize, len(publicKey))
+	}
+
+	return &Provider{
+		publicKey: ed25519.PublicKey(publicKey),
+		revoked:   make(map[string]struct{}),
+	}, nil
+}
+
+// CanSign reports whether the provider holds a private key and can issue
+// tokens.
+func (p *Provider) CanSign() bool {
+	return len(p.privateKey) != 0
+}
+
+// EncodedSeed returns the raw base64url (unpadded) Ed25519 seed, or "" for a
+// verify-only provider.
+func (p *Provider) EncodedSeed() string {
+	if !p.CanSign() {
+		return ""
+	}
+	return base64.RawURLEncoding.EncodeToString(p.privateKey.Seed())
+}
+
+// EncodedPublicKey returns the raw base64url (unpadded) Ed25519 public key.
+func (p *Provider) EncodedPublicKey() string {
+	return base64.RawURLEncoding.EncodeToString(p.publicKey)
+}
+
 // IssueToken returns a compact token of the form
 // base64url(payload).base64url(signature), where the signature covers the
 // exact JSON payload bytes.
 func (p *Provider) IssueToken(principal string, ttl time.Duration) string {
+	if !p.CanSign() {
+		panic("idp: verify-only provider cannot issue tokens")
+	}
+
 	now := time.Now()
 	payload, err := json.Marshal(claims{
 		Subject:   principal,

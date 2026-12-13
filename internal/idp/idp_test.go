@@ -1,6 +1,8 @@
 package idp
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -204,6 +206,92 @@ func TestRevokeConcurrentWithVerify(t *testing.T) {
 	if _, err := p.Verify(token); !errors.Is(err, ErrRevokedToken) {
 		t.Fatalf("Verify() after concurrent revocation error = %v, want %v", err, ErrRevokedToken)
 	}
+}
+
+func TestSeededProviderRoundTrip(t *testing.T) {
+	seed := bytes.Repeat([]byte{7}, ed25519.SeedSize)
+
+	signer, err := NewFromSeed(seed)
+	if err != nil {
+		t.Fatalf("NewFromSeed() error = %v", err)
+	}
+	if !signer.CanSign() {
+		t.Fatal("seeded provider cannot sign")
+	}
+
+	encodedSeed := signer.EncodedSeed()
+	if encodedSeed == "" {
+		t.Fatal("EncodedSeed() is empty for a signing provider")
+	}
+	if _, err := base64.RawURLEncoding.DecodeString(encodedSeed); err != nil {
+		t.Fatalf("EncodedSeed() is not raw base64url: %v", err)
+	}
+
+	reloaded, err := NewFromEncodedSeed(encodedSeed)
+	if err != nil {
+		t.Fatalf("NewFromEncodedSeed() error = %v", err)
+	}
+	if got, want := reloaded.EncodedPublicKey(), signer.EncodedPublicKey(); got != want {
+		t.Errorf("reloaded public key = %q, want %q", got, want)
+	}
+
+	verifier, err := NewVerifierFromEncodedPublicKey(signer.EncodedPublicKey())
+	if err != nil {
+		t.Fatalf("NewVerifierFromEncodedPublicKey() error = %v", err)
+	}
+	if verifier.CanSign() {
+		t.Error("verify-only provider reports CanSign() = true")
+	}
+	if got := verifier.EncodedSeed(); got != "" {
+		t.Errorf("verify-only EncodedSeed() = %q, want empty", got)
+	}
+
+	token := signer.IssueToken(principalA, time.Minute)
+	gotPrincipal, err := verifier.Verify(token)
+	if err != nil {
+		t.Fatalf("verify-only Verify() error = %v", err)
+	}
+	if gotPrincipal != principalA {
+		t.Errorf("Verify() principal = %q, want %q", gotPrincipal, principalA)
+	}
+}
+
+func TestIDPEncodingRejectsInvalidInput(t *testing.T) {
+	short := base64.RawURLEncoding.EncodeToString([]byte{1, 2, 3})
+
+	tests := []struct {
+		name    string
+		encoded string
+	}{
+		{name: "invalid base64", encoded: "!!!"},
+		{name: "short key material", encoded: short},
+		{name: "empty", encoded: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewFromEncodedSeed(tt.encoded); err == nil {
+				t.Error("NewFromEncodedSeed() error = nil, want error")
+			}
+			if _, err := NewVerifierFromEncodedPublicKey(tt.encoded); err == nil {
+				t.Error("NewVerifierFromEncodedPublicKey() error = nil, want error")
+			}
+		})
+	}
+}
+
+func TestVerifyOnlyProviderCannotIssueTokens(t *testing.T) {
+	signer := New()
+	verifier, err := NewVerifierFromEncodedPublicKey(signer.EncodedPublicKey())
+	if err != nil {
+		t.Fatalf("NewVerifierFromEncodedPublicKey() error = %v", err)
+	}
+
+	defer func() {
+		if recover() == nil {
+			t.Error("IssueToken() on verify-only provider did not panic")
+		}
+	}()
+	_ = verifier.IssueToken(principalA, time.Minute)
 }
 
 func splitToken(t *testing.T, token string) ([]byte, []byte) {

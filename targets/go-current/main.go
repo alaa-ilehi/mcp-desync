@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strings"
 
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
@@ -123,11 +124,31 @@ func writeRPCError(w http.ResponseWriter, status, code int, message string) {
 	})
 }
 
+// providerFromEnv returns a verify-only provider when MCP_IDP_PUBLIC_KEY is
+// set, matching the Python target's configuration. Without the variable it
+// keeps the original throwaway per-process signing key.
+func providerFromEnv() (*idp.IDP, error) {
+	encoded := strings.TrimSpace(os.Getenv("MCP_IDP_PUBLIC_KEY"))
+	if encoded == "" {
+		return idp.New(), nil
+	}
+	return idp.NewVerifierFromEncodedPublicKey(encoded)
+}
+
 func main() {
 	port := flag.Int("port", 8081, "TCP port to listen on (127.0.0.1 only)")
 	flag.Parse()
 
-	provider := idp.New()
+	provider, err := providerFromEnv()
+	if err != nil {
+		log.Fatalf("invalid MCP_IDP_PUBLIC_KEY: %v", err)
+	}
+	if provider.CanSign() {
+		log.Printf("MCP_IDP_PUBLIC_KEY is unset; using a throwaway signing key")
+	} else {
+		log.Printf("verifying bearer tokens with MCP_IDP_PUBLIC_KEY")
+	}
+
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 
 	log.Printf("listening on http://%s/mcp", addr)

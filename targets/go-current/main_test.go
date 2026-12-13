@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -137,6 +138,67 @@ func TestUnauthorizedToolsCall(t *testing.T) {
 				t.Errorf("id = %s, want null", got)
 			}
 		})
+	}
+}
+
+func TestVerifyOnlyProviderAcceptsExternalToken(t *testing.T) {
+	signer, err := idp.NewFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize))
+	if err != nil {
+		t.Fatalf("NewFromSeed() error = %v", err)
+	}
+	verifier, err := idp.NewVerifierFromEncodedPublicKey(signer.EncodedPublicKey())
+	if err != nil {
+		t.Fatalf("NewVerifierFromEncodedPublicKey() error = %v", err)
+	}
+
+	server := httptest.NewServer(newHandler(verifier))
+	t.Cleanup(server.Close)
+
+	token := signer.IssueToken(testPrincipal, time.Minute)
+	req := newToolsCallRequest(t, server.URL, token, "echo_a", "hello")
+
+	resp, body := doRequest(t, &http.Client{Timeout: 5 * time.Second}, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, http.StatusOK, body)
+	}
+
+	var rpc rpcResponse
+	if err := json.Unmarshal(body, &rpc); err != nil {
+		t.Fatalf("decode JSON-RPC response: %v (body %q)", err, body)
+	}
+	if rpc.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", *rpc.Error)
+	}
+	if got := rpc.Result.StructuredContent.HandledBy; got != "principal_a_path" {
+		t.Errorf("structuredContent.handled_by = %q, want %q", got, "principal_a_path")
+	}
+}
+
+func TestProviderFromEnv(t *testing.T) {
+	signer, err := idp.NewFromSeed(bytes.Repeat([]byte{11}, ed25519.SeedSize))
+	if err != nil {
+		t.Fatalf("NewFromSeed() error = %v", err)
+	}
+
+	t.Setenv("MCP_IDP_PUBLIC_KEY", signer.EncodedPublicKey())
+	provider, err := providerFromEnv()
+	if err != nil {
+		t.Fatalf("providerFromEnv() error = %v", err)
+	}
+	if provider.CanSign() {
+		t.Error("providerFromEnv() with MCP_IDP_PUBLIC_KEY can sign, want verify-only")
+	}
+	if _, err := provider.Verify(signer.IssueToken(testPrincipal, time.Minute)); err != nil {
+		t.Errorf("verify-only Verify() error = %v", err)
+	}
+
+	t.Setenv("MCP_IDP_PUBLIC_KEY", "")
+	provider, err = providerFromEnv()
+	if err != nil {
+		t.Fatalf("providerFromEnv() without MCP_IDP_PUBLIC_KEY error = %v", err)
+	}
+	if !provider.CanSign() {
+		t.Error("providerFromEnv() without MCP_IDP_PUBLIC_KEY is not signing")
 	}
 }
 

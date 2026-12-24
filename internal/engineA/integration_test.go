@@ -24,10 +24,13 @@ import (
 const readinessTimeout = 30 * time.Second
 
 // TestEngineAAgainstRealTargets starts the pinned Go and Python reference
-// targets as real subprocesses, runs every generated Engine A case, and asserts
-// structural correctness only. It deliberately makes no claim about which tiers
-// or findings are expected; normalization removes transport framing, but the
-// remaining findings still reflect live SDK behavior that may change with pins.
+// targets as real subprocesses, runs every generated Engine A case plus an
+// unmutated baseline case, and asserts structural correctness as well as the
+// baseline outcome. Both targets must handle the unmutated, valid request
+// identically in substance (TierNone or at worst TierSyntactic), proving that
+// normalization closes the SSE/JSON framing gap. It deliberately makes no claim
+// about which tiers the mutated cases produce; those still reflect live SDK
+// behavior that may change with pins.
 func TestEngineAAgainstRealTargets(t *testing.T) {
 	repoRoot := repoRoot(t)
 
@@ -69,7 +72,9 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 	waitReady(t, runner, "go-current", goProc)
 	waitReady(t, runner, "python-current", pythonProc)
 
-	cases := genjsonrpc.GenerateAll()
+	cases := append([]genjsonrpc.TestCase{
+		{Label: "baseline/unmutated", Bytes: genjsonrpc.BaseRequest()},
+	}, genjsonrpc.GenerateAll()...)
 	findings := runner.RunAll(cases)
 
 	if len(findings) != len(cases) {
@@ -103,10 +108,25 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 			if bytes.HasPrefix([]byte(observation.ExecutionResult), []byte("transport error:")) {
 				t.Errorf("case %q target %s failed in transport: %s", finding.TestCase.Label, name, observation.ExecutionResult)
 			}
+			if finding.TestCase.Label == "baseline/unmutated" {
+				if observation.ExtractionFailed {
+					t.Errorf("baseline/unmutated target %s ExtractionFailed = true, want false: %s", name, observation.ExecutionResult)
+				}
+			}
+		}
+
+		if finding.TestCase.Label == "baseline/unmutated" && finding.Tier > oracle.TierSyntactic {
+			t.Errorf("baseline/unmutated Tier = %v, want none or syntactic (not semantic);\n%s",
+				finding.Tier, Report([]Finding{finding}))
 		}
 
 		tiers[finding.Tier]++
 	}
+
+	baseline := findings[0]
+	t.Logf("baseline/unmutated Tier = %v; go=%q; python=%q",
+		baseline.Tier, baseline.Observations["go-current"].ExecutionResult,
+		baseline.Observations["python-current"].ExecutionResult)
 
 	report := Report(findings)
 	if report == "" {

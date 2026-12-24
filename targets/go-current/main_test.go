@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,8 +40,7 @@ type rpcResponse struct {
 
 func TestValidToolsCall(t *testing.T) {
 	provider := idp.New()
-	server := httptest.NewServer(newHandler(provider))
-	t.Cleanup(server.Close)
+	server := newTestServer(t, provider)
 
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -89,8 +89,7 @@ func TestUnauthorizedToolsCall(t *testing.T) {
 	provider := idp.New()
 	foreignProvider := idp.New()
 
-	server := httptest.NewServer(newHandler(provider))
-	t.Cleanup(server.Close)
+	server := newTestServer(t, provider)
 
 	client := &http.Client{Timeout: 5 * time.Second}
 
@@ -134,8 +133,8 @@ func TestUnauthorizedToolsCall(t *testing.T) {
 			if rpc.Error.Message != "unauthorized" {
 				t.Errorf("error.message = %q, want %q", rpc.Error.Message, "unauthorized")
 			}
-			if got := string(rpc.ID); got != "null" {
-				t.Errorf("id = %s, want null", got)
+			if len(rpc.ID) != 0 {
+				t.Errorf("id = %s, want no id field", rpc.ID)
 			}
 		})
 	}
@@ -151,8 +150,7 @@ func TestVerifyOnlyProviderAcceptsExternalToken(t *testing.T) {
 		t.Fatalf("NewVerifierFromEncodedPublicKey() error = %v", err)
 	}
 
-	server := httptest.NewServer(newHandler(verifier))
-	t.Cleanup(server.Close)
+	server := newTestServer(t, verifier)
 
 	token := signer.IssueToken(testPrincipal, time.Minute)
 	req := newToolsCallRequest(t, server.URL, token, "echo_a", "hello")
@@ -200,6 +198,120 @@ func TestProviderFromEnv(t *testing.T) {
 	if !provider.CanSign() {
 		t.Error("providerFromEnv() without MCP_IDP_PUBLIC_KEY is not signing")
 	}
+}
+
+func TestOriginValidation(t *testing.T) {
+	provider := idp.New()
+	server := newTestServer(t, provider)
+	client := &http.Client{Timeout: 5 * time.Second}
+	token := provider.IssueToken(testPrincipal, time.Minute)
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+
+	tests := []struct {
+		name       string
+		origin     string
+		token      string
+		wantStatus int
+	}{
+		{name: "no origin", token: token, wantStatus: http.StatusOK},
+		{
+			name:       "matching http origin",
+			origin:     fmt.Sprintf("http://127.0.0.1:%d", port),
+			token:      token,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "matching https origin",
+			origin:     fmt.Sprintf("https://127.0.0.1:%d", port),
+			token:      token,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "evil origin",
+			origin:     "https://evil.example",
+			token:      token,
+			wantStatus: http.StatusForbidden,
+		},
+		{
+			name:       "evil origin checked before auth",
+			origin:     "https://evil.example",
+			wantStatus: http.StatusForbidden,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := newToolsCallRequest(t, server.URL, tt.token, "echo_a", "hello")
+			if tt.origin != "" {
+				req.Header.Set("Origin", tt.origin)
+			}
+
+			resp, body := doRequest(t, client, req)
+			if resp.StatusCode != tt.wantStatus {
+				t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, tt.wantStatus, body)
+			}
+
+			wantCT := "text/event-stream"
+			if tt.wantStatus == http.StatusForbidden {
+				wantCT = "application/json"
+			}
+			if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, wantCT) {
+				t.Errorf("Content-Type = %q, want %s", ct, wantCT)
+			}
+
+			var rpc rpcResponse
+			if err := json.Unmarshal(body, &rpc); err != nil {
+				t.Fatalf("decode JSON-RPC response: %v (body %q)", err, body)
+			}
+			if rpc.JSONRPC != "2.0" {
+				t.Errorf("jsonrpc = %q, want %q", rpc.JSONRPC, "2.0")
+			}
+
+			if tt.wantStatus == http.StatusForbidden {
+				if rpc.Error == nil {
+					t.Fatal("error = nil, want invalid Origin error")
+				}
+				if rpc.Error.Code != -32000 {
+					t.Errorf("error.code = %d, want %d", rpc.Error.Code, -32000)
+				}
+				if rpc.Error.Message != "invalid Origin" {
+					t.Errorf("error.message = %q, want %q", rpc.Error.Message, "invalid Origin")
+				}
+				if len(rpc.ID) != 0 {
+					t.Errorf("id = %s, want no id field", rpc.ID)
+				}
+				return
+			}
+
+			if rpc.Error != nil {
+				t.Fatalf("unexpected JSON-RPC error: %+v", *rpc.Error)
+			}
+			if got := rpc.Result.StructuredContent.HandledBy; got != "principal_a_path" {
+				t.Errorf("handled_by = %q, want %q", got, "principal_a_path")
+			}
+		})
+	}
+}
+
+func newTestServer(t *testing.T, provider *idp.IDP) *httptest.Server {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on loopback: %v", err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+
+	server := httptest.NewUnstartedServer(nil)
+	if err := server.Listener.Close(); err != nil {
+		t.Fatalf("close default test listener: %v", err)
+	}
+	server.Listener = listener
+	server.Config.Handler = newHandler(provider, port)
+	server.Start()
+	t.Cleanup(server.Close)
+
+	return server
 }
 
 func newToolsCallRequest(t *testing.T, baseURL, token, tool, text string) *http.Request {

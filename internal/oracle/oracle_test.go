@@ -100,6 +100,27 @@ func TestClassify(t *testing.T) {
 			}),
 			want: TierSecurity,
 		},
+		{
+			name: "extraction failure on one side is semantic",
+			a:    base,
+			b: mutate(base, func(o *Observation) {
+				o.ExtractionFailed = true
+				o.ExecutionResult = "raw unparseable body"
+			}),
+			want: TierSemantic,
+		},
+		{
+			name: "extraction failure on both identical sides is none",
+			a: mutate(base, func(o *Observation) {
+				o.ExtractionFailed = true
+				o.ExecutionResult = "raw unparseable body"
+			}),
+			b: mutate(base, func(o *Observation) {
+				o.ExtractionFailed = true
+				o.ExecutionResult = "raw unparseable body"
+			}),
+			want: TierNone,
+		},
 	}
 
 	for _, tt := range tests {

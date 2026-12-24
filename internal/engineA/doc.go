@@ -12,9 +12,12 @@
 // Each target yields one oracle.Observation. RunAll compares every target pair
 // and records the highest disagreement tier. ExecutionResult is normalized
 // before comparison so SDK serialization noise does not mask parser
-// differences: SSE framing and event boundaries are stripped, JSON object keys
-// are sorted, a false isError default is omitted, volatile _meta.serverInfo
-// entries are removed, JSON-RPC batch responses are ordered by content, and
-// JSON embedded in tool text content is canonicalized. Bodies that are not
-// valid JSON are kept as trimmed raw text so malformed responses stay visible.
+// differences: ExtractResultPayload strips SSE framing and JSON-RPC envelope
+// wrapping, sorts JSON object keys, omits a false isError default, orders batch
+// responses by content, and canonicalizes JSON embedded in tool text content.
+// StripVolatileFields then removes every _meta object and every serverInfo
+// field, which identify the SDK implementation rather than request semantics.
+// When extraction fails, RunCase stores the raw response body verbatim and sets
+// Observation.ExtractionFailed so the unparseable shape stays visible to the
+// classifier.
 package enginea

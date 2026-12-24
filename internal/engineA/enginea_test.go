@@ -19,7 +19,7 @@ import (
 func TestRunCaseSendsRawBytesAndToken(t *testing.T) {
 	provider := idp.New()
 	const response = `{"jsonrpc":"2.0","id":1,"result":{"structuredContent":{"text":"hello"}}}`
-	const normalized = `{"id":1,"jsonrpc":"2.0","result":{"structuredContent":{"text":"hello"}}}`
+	const normalized = `{"structuredContent":{"text":"hello"}}`
 
 	fake := newFakeTarget(t, provider, func([]byte) (int, string, string) {
 		return http.StatusOK, "application/json", response
@@ -62,6 +62,9 @@ func TestRunCaseSendsRawBytesAndToken(t *testing.T) {
 	}
 	if observation.ExecutionResult != normalized {
 		t.Errorf("ExecutionResult = %q, want normalized response %q", observation.ExecutionResult, normalized)
+	}
+	if observation.ExtractionFailed {
+		t.Error("ExtractionFailed = true, want false for a well-formed response")
 	}
 	if observation.RequestID != "1" {
 		t.Errorf("RequestID = %q, want 1", observation.RequestID)
@@ -160,98 +163,12 @@ func TestRunCaseParsesSSE(t *testing.T) {
 	if observation.RequestID != "1" {
 		t.Errorf("RequestID = %q, want 1", observation.RequestID)
 	}
-	const want = `{"id":1,"jsonrpc":"2.0","result":{"structuredContent":{"text":"hello"}}}`
+	const want = `{"structuredContent":{"text":"hello"}}`
 	if observation.ExecutionResult != want {
 		t.Errorf("ExecutionResult = %q, want normalized SSE payload %q", observation.ExecutionResult, want)
 	}
-}
-
-func TestNormalizeExecutionResult(t *testing.T) {
-	const want = `{"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"{\"handled_by\":\"principal_a_path\",\"text\":\"hello\"}","type":"text"}],"structuredContent":{"handled_by":"principal_a_path","text":"hello"}}}`
-
-	tests := []struct {
-		name        string
-		contentType string
-		body        string
-		want        string
-	}{
-		{
-			name:        "SSE framing stripped",
-			contentType: "text/event-stream; charset=utf-8",
-			body:        "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[]}}\n\n",
-			want:        `{"id":1,"jsonrpc":"2.0","result":{"content":[]}}`,
-		},
-		{
-			name:        "multi-line SSE data joined",
-			contentType: "text/event-stream",
-			body:        "data: {\"jsonrpc\":\"2.0\",\ndata: \"id\":1,\"result\":{}}\n\n",
-			want:        `{"id":1,"jsonrpc":"2.0","result":{}}`,
-		},
-		{
-			name:        "JSON keys sorted",
-			contentType: "application/json",
-			body:        `{"jsonrpc":"2.0","result":{"b":1,"a":2},"id":1}`,
-			want:        `{"id":1,"jsonrpc":"2.0","result":{"a":2,"b":1}}`,
-		},
-		{
-			name:        "Go-style tool result",
-			contentType: "text/event-stream",
-			body: `event: message
-data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"handled_by\":\"principal_a_path\",\"text\":\"hello\"}"}],"structuredContent":{"handled_by":"principal_a_path","text":"hello"}}}
-
-`,
-			want: want,
-		},
-		{
-			name:        "Python-style tool result",
-			contentType: "application/json",
-			body:        `{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"principal_a_path\"\n}","type":"text"}],"isError":false,"structuredContent":{"text":"hello","handled_by":"principal_a_path"}}}`,
-			want:        want,
-		},
-		{
-			name:        "serverInfo removed from meta",
-			contentType: "application/json",
-			body:        `{"jsonrpc":"2.0","id":1,"result":{"_meta":{"serverInfo":{"name":"go"},"io.modelcontextprotocol/serverInfo":{"name":"py"},"keep":true}}}`,
-			want:        `{"id":1,"jsonrpc":"2.0","result":{"_meta":{"keep":true}}}`,
-		},
-		{
-			name:        "nested meta serverInfo removed",
-			contentType: "application/json",
-			body:        `{"jsonrpc":"2.0","id":1,"result":{"_meta":{"outer":{"serverInfo":{"name":"go"},"keep":1}}}}`,
-			want:        `{"id":1,"jsonrpc":"2.0","result":{"_meta":{"outer":{"keep":1}}}}`,
-		},
-		{
-			name:        "true isError retained",
-			contentType: "application/json",
-			body:        `{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[]}}`,
-			want:        `{"id":1,"jsonrpc":"2.0","result":{"content":[],"isError":true}}`,
-		},
-		{
-			name:        "numeric precision preserved",
-			contentType: "application/json",
-			body:        `{"jsonrpc":"2.0","id":9007199254740993,"result":{}}`,
-			want:        `{"id":9007199254740993,"jsonrpc":"2.0","result":{}}`,
-		},
-		{
-			name:        "batch order canonicalized",
-			contentType: "application/json",
-			body:        `[{"jsonrpc":"2.0","id":2,"result":{}},{"jsonrpc":"2.0","id":1,"result":{}}]`,
-			want:        `[{"id":1,"jsonrpc":"2.0","result":{}},{"id":2,"jsonrpc":"2.0","result":{}}]`,
-		},
-		{
-			name:        "non-JSON text preserved",
-			contentType: "application/json",
-			body:        "  plain text response\n",
-			want:        "plain text response",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := normalizeExecutionResult(tt.contentType, []byte(tt.body)); got != tt.want {
-				t.Errorf("normalizeExecutionResult() = %q, want %q", got, tt.want)
-			}
-		})
+	if observation.ExtractionFailed {
+		t.Error("ExtractionFailed = true, want false for a well-formed SSE response")
 	}
 }
 

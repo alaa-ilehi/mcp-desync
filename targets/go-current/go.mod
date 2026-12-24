@@ -1,6 +1,6 @@
 module github.com/alaa-ilehi/mcp-desync/targets/go-current
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/alaa-ilehi/mcp-desync v0.0.0

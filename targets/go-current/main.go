@@ -56,7 +56,7 @@ func newMCPServer() *mcp.Server {
 	return server
 }
 
-func newHandler(provider *idp.IDP) http.Handler {
+func newHandler(provider *idp.IDP, port int) http.Handler {
 	server := newMCPServer()
 
 	streamable := mcp.NewStreamableHTTPHandler(
@@ -67,8 +67,30 @@ func newHandler(provider *idp.IDP) http.Handler {
 	)
 
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", requireAuth(streamable, provider))
+	mux.Handle("/mcp", requireOrigin(requireAuth(streamable, provider), port))
 	return mux
+}
+
+// requireOrigin implements DNS rebinding protection (CVE-2026-34742) for this
+// loopback test target. The pinned go-sdk checks Host for localhost servers but
+// does not validate Origin unless CrossOriginProtection is explicitly enabled,
+// so validate Origin here before IDP authentication. Only the loopback origins
+// for the port this target serves on are trusted.
+func requireOrigin(next http.Handler, port int) http.Handler {
+	allowed := map[string]struct{}{
+		fmt.Sprintf("http://127.0.0.1:%d", port):  {},
+		fmt.Sprintf("https://127.0.0.1:%d", port): {},
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if _, ok := allowed[origin]; !ok {
+				writeRPCError(w, http.StatusForbidden, -32000, "invalid Origin")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func requireAuth(next http.Handler, provider *idp.IDP) http.Handler {
@@ -103,7 +125,7 @@ func bearerToken(header string) (string, bool) {
 type rpcErrorResponse struct {
 	JSONRPC string       `json:"jsonrpc"`
 	Error   rpcErrorBody `json:"error"`
-	ID      any          `json:"id"`
+	ID      any          `json:"id,omitempty"`
 }
 
 type rpcErrorBody struct {
@@ -152,7 +174,7 @@ func main() {
 	addr := fmt.Sprintf("127.0.0.1:%d", *port)
 
 	log.Printf("listening on http://%s/mcp", addr)
-	if err := http.ListenAndServe(addr, newHandler(provider)); err != nil {
+	if err := http.ListenAndServe(addr, newHandler(provider, *port)); err != nil {
 		log.Fatal(err)
 	}
 }

@@ -31,6 +31,7 @@ type Observation struct {
 	AuthorizationResult string // "allowed", "denied", "error", "n/a"
 	ExecutionResult     string // the actual tool output, or error message, normalized to a string
 	AcceptancePath      string // routing path metadata; "" when unknown
+	ExtractionFailed    bool   // true when the response could not be parsed into a comparable result/error payload
 }
 
 // DisagreementTier labels the severity of a disagreement. TierNone is the
@@ -68,10 +69,12 @@ func (t DisagreementTier) String() string {
 // disagreement tier.
 //
 // The order is deliberate: an authorization difference is a security
-// disagreement even when the tool or arguments also differ. When only the
-// acceptance path differs, every other tuple field is equal and the pair is
-// syntactic. Everything else that differs without an authorization change is
-// semantic. TierNone therefore means the observations are identical.
+// disagreement even when the tool or arguments also differ. An extraction
+// failure on only one side is at least a semantic disagreement because one
+// target did not produce a comparable response shape. When only the acceptance
+// path differs, every other tuple field is equal and the pair is syntactic.
+// Everything else that differs without an authorization change is semantic.
+// TierNone therefore means the observations are identical.
 //
 // TierSyntactic is expected to be rare in Engine A because both live targets
 // are reached over HTTP and Engine A does not vary the acceptance path. It
@@ -83,6 +86,9 @@ func Classify(a, b Observation) DisagreementTier {
 	}
 	if a.AuthorizationResult != b.AuthorizationResult {
 		return TierSecurity
+	}
+	if a.ExtractionFailed != b.ExtractionFailed {
+		return TierSemantic
 	}
 	if a.AcceptancePath != b.AcceptancePath && equalExceptAcceptancePath(a, b) {
 		return TierSyntactic

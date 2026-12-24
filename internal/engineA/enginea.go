@@ -178,6 +178,7 @@ func (r *Runner) observe(baseURL string, body []byte) oracle.Observation {
 		MessageType:         "request",
 		AuthorizationResult: oracle.AuthError,
 		AcceptancePath:      "http",
+		ExtractionFailed:    true, // cleared only after a comparable payload is extracted
 	}
 
 	if r.IDP == nil {
@@ -213,10 +214,17 @@ func (r *Runner) observe(baseURL string, body []byte) oracle.Observation {
 
 	respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	obs.AuthorizationResult = authorizationResult(resp.StatusCode)
-	obs.ExecutionResult = normalizeExecutionResult(resp.Header.Get("Content-Type"), respBody)
 	if readErr != nil {
 		obs.ExecutionResult = "transport error: read response: " + readErr.Error()
 		return obs
+	}
+
+	payload, err := ExtractResultPayload(respBody, resp.Header.Get("Content-Type"))
+	if err != nil {
+		obs.ExecutionResult = string(respBody)
+	} else {
+		obs.ExtractionFailed = false
+		obs.ExecutionResult = string(StripVolatileFields(payload))
 	}
 
 	envelopes := decodeEnvelopes(resp.Header.Get("Content-Type"), respBody)
@@ -282,6 +290,8 @@ func firstDifference(a, b oracle.Observation) string {
 	switch {
 	case a.AuthorizationResult != b.AuthorizationResult:
 		return "authorization"
+	case a.ExtractionFailed != b.ExtractionFailed:
+		return "extraction-failed"
 	case a.Method != b.Method:
 		return "method"
 	case a.ToolName != b.ToolName:
@@ -325,227 +335,6 @@ func decodeEnvelopes(contentType string, body []byte) []rpcEnvelope {
 		envelopes = append(envelopes, parseEnvelopePayload(payload)...)
 	}
 	return envelopes
-}
-
-func sseData(body []byte) [][]byte {
-	var payloads [][]byte
-	var event []string
-
-	flush := func() {
-		if len(event) == 0 {
-			return
-		}
-		data := strings.TrimSpace(strings.Join(event, "\n"))
-		event = nil
-		if data == "" {
-			return
-		}
-		payloads = append(payloads, []byte(data))
-	}
-
-	for _, line := range strings.Split(string(body), "\n") {
-		line = strings.TrimSuffix(line, "\r")
-		if line == "" {
-			flush()
-			continue
-		}
-		if strings.HasPrefix(line, ":") {
-			continue // SSE comment
-		}
-
-		field, value, found := strings.Cut(line, ":")
-		if !found {
-			field, value = line, ""
-		}
-		if field != "data" {
-			continue // event, id, retry, or an unknown field
-		}
-		event = append(event, strings.TrimPrefix(value, " "))
-	}
-	flush()
-
-	if len(payloads) == 0 {
-		return [][]byte{body}
-	}
-	return payloads
-}
-
-// normalizeExecutionResult converts a response body into a canonical form for
-// cross-target comparison. It removes transport framing (SSE fields, event
-// boundaries) and SDK serialization noise while preserving every semantic
-// field: JSON object keys are sorted, RPC batch responses are ordered by
-// content, _meta.serverInfo is dropped, a false isError is treated as the
-// default, and JSON embedded in a tool's text content is canonicalized.
-//
-// Bodies that are not valid JSON, including malformed server responses, fall
-// back to their trimmed raw text so normalization never invents an outcome.
-func normalizeExecutionResult(contentType string, body []byte) string {
-	payloads := [][]byte{body}
-	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(contentType)), "text/event-stream") {
-		payloads = sseData(body)
-	}
-
-	normalized := make([]string, 0, len(payloads))
-	for _, payload := range payloads {
-		value, ok := decodeJSONValue(payload)
-		if !ok {
-			return strings.TrimSpace(string(body))
-		}
-
-		value = normalizeJSONValue(value, false)
-		value = sortJSONRPCBatch(value)
-
-		encoded, err := json.Marshal(value)
-		if err != nil {
-			return strings.TrimSpace(string(body))
-		}
-		normalized = append(normalized, string(encoded))
-	}
-
-	if len(normalized) == 0 {
-		return strings.TrimSpace(string(body))
-	}
-	return strings.Join(normalized, "\n")
-}
-
-// decodeJSONValue parses exactly one JSON value while preserving numeric
-// literals so normalization does not round IDs or tool values through float64.
-func decodeJSONValue(payload []byte) (any, bool) {
-	decoder := json.NewDecoder(bytes.NewReader(payload))
-	decoder.UseNumber()
-
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		return nil, false
-	}
-
-	var trailing any
-	if err := decoder.Decode(&trailing); err != io.EOF {
-		return nil, false
-	}
-	return value, true
-}
-
-func normalizeJSONValue(value any, inMeta bool) any {
-	switch v := value.(type) {
-	case map[string]any:
-		out := make(map[string]any, len(v))
-		for key, child := range v {
-			if inMeta && isVolatileMetaKey(key) {
-				continue
-			}
-			out[key] = normalizeJSONValue(child, inMeta || key == "_meta")
-		}
-
-		if _, isRPCEnvelope := v["jsonrpc"]; isRPCEnvelope {
-			if result, ok := out["result"].(map[string]any); ok {
-				normalizeToolResult(result)
-			}
-		}
-		return out
-
-	case []any:
-		out := make([]any, len(v))
-		for i, child := range v {
-			out[i] = normalizeJSONValue(child, false)
-		}
-		return out
-
-	default:
-		return v
-	}
-}
-
-// isVolatileMetaKey reports whether a _meta entry describes the server
-// implementation rather than the request/response semantics. serverInfo is the
-// canonical example: it differs between the Go and Python SDKs by design.
-func isVolatileMetaKey(key string) bool {
-	return key == "serverInfo" || strings.HasSuffix(key, "/serverInfo")
-}
-
-// normalizeToolResult removes SDK-default shape noise from a JSON-RPC result:
-// isError=false is the default and is omitted by some SDKs, and text content
-// often embeds JSON whose key order or indentation is SDK-specific.
-func normalizeToolResult(result map[string]any) {
-	if isError, ok := result["isError"].(bool); ok && !isError {
-		delete(result, "isError")
-	}
-
-	content, ok := result["content"].([]any)
-	if !ok {
-		return
-	}
-	for _, item := range content {
-		entry, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if kind, _ := entry["type"].(string); kind != "text" {
-			continue
-		}
-		text, ok := entry["text"].(string)
-		if !ok {
-			continue
-		}
-		if canonical, ok := normalizeEmbeddedJSON(text); ok {
-			entry["text"] = canonical
-		}
-	}
-}
-
-func normalizeEmbeddedJSON(text string) (string, bool) {
-	trimmed := strings.TrimSpace(text)
-	if trimmed == "" || (trimmed[0] != '{' && trimmed[0] != '[') {
-		return "", false
-	}
-
-	value, ok := decodeJSONValue([]byte(trimmed))
-	if !ok {
-		return "", false
-	}
-	encoded, err := json.Marshal(normalizeJSONValue(value, false))
-	if err != nil {
-		return "", false
-	}
-	return string(encoded), true
-}
-
-// sortJSONRPCBatch orders JSON-RPC batch responses by their content because the
-// protocol does not require a particular response order.
-func sortJSONRPCBatch(value any) any {
-	items, ok := value.([]any)
-	if !ok || !isJSONRPCBatch(items) {
-		return value
-	}
-
-	sort.SliceStable(items, func(i, j int) bool {
-		return encodeJSON(items[i]) < encodeJSON(items[j])
-	})
-	return items
-}
-
-func isJSONRPCBatch(items []any) bool {
-	if len(items) == 0 {
-		return false
-	}
-	for _, item := range items {
-		envelope, ok := item.(map[string]any)
-		if !ok {
-			return false
-		}
-		if _, ok := envelope["jsonrpc"]; !ok {
-			return false
-		}
-	}
-	return true
-}
-
-func encodeJSON(value any) string {
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return ""
-	}
-	return string(encoded)
 }
 
 func parseEnvelopePayload(payload []byte) []rpcEnvelope {

@@ -82,6 +82,8 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 	}
 
 	tiers := make(map[oracle.DisagreementTier]int)
+	minimizedCount := 0
+	smallerCount := 0
 	for i, finding := range findings {
 		if finding.TestCase.Label != cases[i].Label {
 			t.Errorf("finding %d label = %q, want %q", i, finding.TestCase.Label, cases[i].Label)
@@ -120,7 +122,34 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 				finding.Tier, Report([]Finding{finding}))
 		}
 
+		if finding.Tier >= oracle.TierSemantic {
+			minimizedCount++
+			if finding.Minimized == nil {
+				t.Errorf("case %q (Tier %v) has no Minimized reproducer", finding.TestCase.Label, finding.Tier)
+				continue
+			}
+			if len(*finding.Minimized) < len(finding.TestCase.Bytes) {
+				smallerCount++
+			}
+			// Minimization must never change the observed tier.
+			rerun := genjsonrpc.TestCase{
+				Label:          finding.TestCase.Label + "-minimized",
+				Bytes:          []byte(*finding.Minimized),
+				ExpectedCanary: finding.TestCase.ExpectedCanary,
+			}
+			if tier := highestTier(rerun, runner.RunCase(rerun)); tier != finding.Tier {
+				t.Errorf("case %q minimized reproducer Tier = %v, want %v (body %s)",
+					finding.TestCase.Label, tier, finding.Tier, *finding.Minimized)
+			}
+		} else if finding.Minimized != nil {
+			t.Errorf("case %q (Tier %v) should not have a Minimized reproducer", finding.TestCase.Label, finding.Tier)
+		}
+
 		tiers[finding.Tier]++
+	}
+
+	if minimizedCount > 0 && smallerCount == 0 {
+		t.Errorf("none of the %d TierSemantic-or-higher findings shrank below their original Bytes", minimizedCount)
 	}
 
 	baseline := findings[0]

@@ -17,6 +17,7 @@ import (
 
 	"github.com/alaa-ilehi/mcp-desync/internal/genjsonrpc"
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
+	"github.com/alaa-ilehi/mcp-desync/internal/minimizer"
 	"github.com/alaa-ilehi/mcp-desync/internal/oracle"
 )
 
@@ -44,11 +45,14 @@ type Runner struct {
 }
 
 // Finding bundles one generated case with every target observation and the
-// highest pairwise disagreement tier seen across those targets.
+// highest pairwise disagreement tier seen across those targets. Minimized holds
+// the smallest reproducer found for findings at or above TierSemantic, or nil
+// for findings that were not minimized.
 type Finding struct {
 	TestCase     genjsonrpc.TestCase
 	Observations map[string]oracle.Observation
 	Tier         oracle.DisagreementTier
+	Minimized    *string
 }
 
 // RunCase sends the raw case bytes to every target and returns one observation
@@ -62,17 +66,24 @@ func (r *Runner) RunCase(tc genjsonrpc.TestCase) map[string]oracle.Observation {
 	return observations
 }
 
-// RunAll runs every case and records the highest disagreement tier across all
-// target pairs for that case.
+// RunAll runs every case, records the highest disagreement tier across all
+// target pairs for that case, and minimizes every finding at or above
+// TierSemantic against the same running targets.
 func (r *Runner) RunAll(cases []genjsonrpc.TestCase) []Finding {
 	findings := make([]Finding, 0, len(cases))
 	for _, tc := range cases {
 		observations := r.RunCase(tc)
-		findings = append(findings, Finding{
+		tier := highestTier(tc, observations)
+		finding := Finding{
 			TestCase:     tc,
 			Observations: observations,
-			Tier:         highestTier(tc, observations),
-		})
+			Tier:         tier,
+		}
+		if tier >= oracle.TierSemantic {
+			minimized := string(minimizer.MinimizeBytes(r, tc, tier, tc.ExpectedCanary))
+			finding.Minimized = &minimized
+		}
+		findings = append(findings, finding)
 	}
 	return findings
 }

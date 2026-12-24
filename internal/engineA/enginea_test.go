@@ -319,6 +319,19 @@ func TestRunAllTierSelection(t *testing.T) {
 	if findings[1].Tier != oracle.TierSemantic {
 		t.Errorf("Tier for differing responses = %v, want semantic", findings[1].Tier)
 	}
+	if findings[0].Minimized != nil {
+		t.Errorf("TierNone finding has Minimized = %q, want nil", *findings[0].Minimized)
+	}
+	if findings[1].Minimized == nil {
+		t.Fatal("TierSemantic finding has no Minimized reproducer")
+	}
+	if len(*findings[1].Minimized) >= len(semanticCase.Bytes) {
+		t.Errorf("Minimized = %q, want shorter than original %s", *findings[1].Minimized, semanticCase.Bytes)
+	}
+	rerun := genjsonrpc.TestCase{Label: "test/semantic-minimized", Bytes: []byte(*findings[1].Minimized)}
+	if tier := highestTier(rerun, runner.RunCase(rerun)); tier != oracle.TierSemantic {
+		t.Errorf("minimized reproducer Tier = %v, want semantic (body %s)", tier, *findings[1].Minimized)
+	}
 }
 
 func TestRunAllRecordsHighestTier(t *testing.T) {

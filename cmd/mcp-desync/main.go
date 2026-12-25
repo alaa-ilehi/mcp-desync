@@ -35,17 +35,21 @@ const usageText = `mcp-desync: MCP desynchronization research harness
 
 Usage:
   mcp-desync keygen
+  mcp-desync run [-go-port 8081] [-python-port 8082] [-gateway-port 8080]
+  mcp-desync gateway -listen 127.0.0.1:8080 -backend http://127.0.0.1:8081/mcp
   mcp-desync enginea [-go URL] [-python URL] [-sarif NAME]
   mcp-desync engineb [-gateway URL] [-backend URL] [-sarif NAME]
 
 Commands:
   keygen    Generate a throwaway Ed25519 key pair and print shell exports.
-  enginea   Run Engine A body-only JSON-RPC mutations against the Go and
-            Python reference targets and print disagreements.
-  engineb   Run Engine B Mcp-Name header/body mismatch cases through the
-            gateway (with a direct backend side-probe) and print disagreements.
+  run       Start go-current, python-current, and the gateway, wait for
+            health, run calibration + Engine A + Engine B, write SARIF
+            reports, print a per-tier summary, then clean up.
+  gateway   Run the reference gateway (used by "run"; requires MCP_IDP_PUBLIC_KEY).
+  enginea   Run Engine A body-only JSON-RPC mutations against live targets.
+  engineb   Run Engine B Mcp-Name header/body mismatch cases through the gateway.
 
-Run "mcp-desync enginea -h" or "mcp-desync engineb -h" for flags.
+Run "<command> -h" for flags.
 `
 
 func main() {
@@ -58,6 +62,10 @@ func main() {
 	switch os.Args[1] {
 	case "keygen":
 		err = runKeygen(os.Stdout, os.Args[2:])
+	case "run":
+		err = runAll(os.Args[2:])
+	case "gateway":
+		err = runGateway(os.Args[2:])
 	case "enginea":
 		err = runEngineA(os.Args[2:])
 	case "engineb":

@@ -1,1 +1,1 @@
-{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"principal_a_path\"\n}","type":"text"}],"isError":false,"structuredContent":{"text":"hello","handled_by":"principal_a_path"}}}
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"CANARY_TOOL_A\"\n}","type":"text"}],"isError":false,"structuredContent":{"text":"hello","handled_by":"CANARY_TOOL_A"}}}

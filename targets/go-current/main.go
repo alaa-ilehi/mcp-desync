@@ -26,14 +26,14 @@ type echoOutput struct {
 func echoA(_ context.Context, _ *mcp.CallToolRequest, input echoInput) (*mcp.CallToolResult, echoOutput, error) {
 	return nil, echoOutput{
 		Text:      input.Text,
-		HandledBy: "principal_a_path",
+		HandledBy: "CANARY_TOOL_A",
 	}, nil
 }
 
 func echoB(_ context.Context, _ *mcp.CallToolRequest, input echoInput) (*mcp.CallToolResult, echoOutput, error) {
 	return nil, echoOutput{
 		Text:      input.Text,
-		HandledBy: "principal_b_path",
+		HandledBy: "CANARY_TOOL_B",
 	}, nil
 }
 

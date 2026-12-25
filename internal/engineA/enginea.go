@@ -55,6 +55,25 @@ type Finding struct {
 	Minimized    *string
 }
 
+func (f Finding) Label() string { return f.TestCase.Label }
+
+func (f Finding) HighestTier() oracle.DisagreementTier { return f.Tier }
+
+func (f Finding) MinimizedJSON() string {
+	if f.Minimized == nil {
+		return ""
+	}
+	return *f.Minimized
+}
+
+func (f Finding) Summary() string {
+	pairs := disagreeingPairs(f)
+	if len(pairs) == 0 {
+		return "enginea: no disagreement"
+	}
+	return "enginea: " + strings.Join(pairs, "; ")
+}
+
 // RunCase sends the raw case bytes to every target and returns one observation
 // per target. Transport failures are recorded as observations rather than
 // returned as errors, so a single unreachable target does not abort a run.
@@ -188,7 +207,7 @@ func (r *Runner) observe(baseURL string, body []byte) oracle.Observation {
 		Transport:           "http",
 		MessageType:         "request",
 		AuthorizationResult: oracle.AuthError,
-		AcceptancePath:      "http",
+		AcceptancePath:      "direct",
 		ExtractionFailed:    true, // cleared only after a comparable payload is extracted
 	}
 

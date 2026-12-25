@@ -195,7 +195,7 @@ def test_valid_token_echo_a(running_server: RunningServer) -> None:
     assert payload["result"]["isError"] is False
     assert payload["result"]["structuredContent"] == {
         "text": "hello",
-        "handled_by": "principal_a_path",
+        "handled_by": "CANARY_TOOL_A",
     }
 
 
@@ -207,7 +207,7 @@ def test_valid_token_echo_b(running_server: RunningServer) -> None:
     assert isinstance(payload, dict)
     assert payload["result"]["structuredContent"] == {
         "text": "hello",
-        "handled_by": "principal_b_path",
+        "handled_by": "CANARY_TOOL_B",
     }
 
 

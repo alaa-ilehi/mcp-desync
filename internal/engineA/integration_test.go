@@ -48,7 +48,7 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 	goBinary := filepath.Join(t.TempDir(), "go-current")
 	build := exec.Command("go", "build", "-o", goBinary, ".")
 	build.Dir = goTargetDir
-	build.Env = withEnv(os.Environ(), "GOWORK=off")
+	build.Env = env
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build Go target: %v\n%s", err, output)
 	}
@@ -101,8 +101,8 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 			if observation.Transport != "http" {
 				t.Errorf("case %q target %s Transport = %q, want http", finding.TestCase.Label, name, observation.Transport)
 			}
-			if observation.AcceptancePath != "http" {
-				t.Errorf("case %q target %s AcceptancePath = %q, want http", finding.TestCase.Label, name, observation.AcceptancePath)
+			if observation.AcceptancePath != "direct" {
+				t.Errorf("case %q target %s AcceptancePath = %q, want direct", finding.TestCase.Label, name, observation.AcceptancePath)
 			}
 			if observation.AuthorizationResult == "" {
 				t.Errorf("case %q target %s has an empty AuthorizationResult", finding.TestCase.Label, name)

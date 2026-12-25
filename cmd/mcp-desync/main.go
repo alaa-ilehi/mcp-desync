@@ -13,11 +13,14 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
-	"github.com/alaa-ilehi/mcp-desync/internal/engineA"
+	enginea "github.com/alaa-ilehi/mcp-desync/internal/engineA"
+	engineb "github.com/alaa-ilehi/mcp-desync/internal/engineB"
 	"github.com/alaa-ilehi/mcp-desync/internal/genjsonrpc"
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
+	"github.com/alaa-ilehi/mcp-desync/internal/sarif"
 )
 
 const (
@@ -32,14 +35,17 @@ const usageText = `mcp-desync: MCP desynchronization research harness
 
 Usage:
   mcp-desync keygen
-  mcp-desync enginea [-go URL] [-python URL]
+  mcp-desync enginea [-go URL] [-python URL] [-sarif NAME]
+  mcp-desync engineb [-gateway URL] [-backend URL] [-sarif NAME]
 
 Commands:
   keygen    Generate a throwaway Ed25519 key pair and print shell exports.
   enginea   Run Engine A body-only JSON-RPC mutations against the Go and
             Python reference targets and print disagreements.
+  engineb   Run Engine B Mcp-Name header/body mismatch cases through the
+            gateway (with a direct backend side-probe) and print disagreements.
 
-Run "mcp-desync enginea -h" for Engine A flags.
+Run "mcp-desync enginea -h" or "mcp-desync engineb -h" for flags.
 `
 
 func main() {
@@ -54,6 +60,8 @@ func main() {
 		err = runKeygen(os.Stdout, os.Args[2:])
 	case "enginea":
 		err = runEngineA(os.Args[2:])
+	case "engineb":
+		err = runEngineB(os.Args[2:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, usageText)
 		return
@@ -92,6 +100,7 @@ func runEngineA(args []string) error {
 	flags.SetOutput(io.Discard)
 	goURL := flags.String("go", defaultGoURL, "base URL of the Go reference target")
 	pythonURL := flags.String("python", defaultPythonURL, "base URL of the Python reference target")
+	sarifOut := flags.String("sarif", "", "write SARIF 2.1.0 to reports/<name> (optional)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -99,20 +108,9 @@ func runEngineA(args []string) error {
 		return fmt.Errorf("enginea takes no positional arguments")
 	}
 
-	encodedSeed := strings.TrimSpace(os.Getenv(privateKeyEnv))
-	if encodedSeed == "" {
-		return fmt.Errorf(`%s is not set
-
-Generate a throwaway key pair and apply it to this shell:
-
-  eval "$(go run ./cmd/mcp-desync keygen)"
-
-Then start both reference targets with the exported %s, as shown in README.md.`, privateKeyEnv, publicKeyEnv)
-	}
-
-	provider, err := idp.NewFromEncodedSeed(encodedSeed)
+	provider, err := providerFromEnv()
 	if err != nil {
-		return fmt.Errorf("invalid %s: %w", privateKeyEnv, err)
+		return err
 	}
 
 	runner := &enginea.Runner{
@@ -130,6 +128,86 @@ Then start both reference targets with the exported %s, as shown in README.md.`,
 	fmt.Fprintf(os.Stderr, "running Engine A against %s and %s\n", *goURL, *pythonURL)
 	findings := runner.RunAll(genjsonrpc.GenerateAll())
 	fmt.Print(enginea.Report(findings))
+	if *sarifOut != "" {
+		reportables := make([]sarif.Reportable, len(findings))
+		for i := range findings {
+			reportables[i] = findings[i]
+		}
+		if err := writeSARIF(*sarifOut, reportables); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runEngineB(args []string) error {
+	flags := flag.NewFlagSet("engineb", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	gatewayURL := flags.String("gateway", "http://127.0.0.1:8080", "base URL of the reference gateway")
+	backendURL := flags.String("backend", defaultGoURL, "base URL of the backend target (direct side-probe)")
+	sarifOut := flags.String("sarif", "", "write SARIF 2.1.0 to reports/<name> (optional)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("engineb takes no positional arguments")
+	}
+
+	provider, err := providerFromEnv()
+	if err != nil {
+		return err
+	}
+
+	runner := &engineb.Runner{GatewayURL: *gatewayURL, BackendURL: *backendURL, IDP: provider}
+	fmt.Fprintf(os.Stderr, "running Engine B via gateway %s (backend side-probe %s)\n", *gatewayURL, *backendURL)
+	findings := runner.RunAll(engineb.Generate())
+	fmt.Print(engineb.Report(findings))
+	if *sarifOut != "" {
+		reportables := make([]sarif.Reportable, len(findings))
+		for i := range findings {
+			reportables[i] = findings[i]
+		}
+		if err := writeSARIF(*sarifOut, reportables); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func providerFromEnv() (*idp.IDP, error) {
+	encodedSeed := strings.TrimSpace(os.Getenv(privateKeyEnv))
+	if encodedSeed == "" {
+		return nil, fmt.Errorf(`%s is not set
+
+Generate a throwaway key pair and apply it to this shell:
+
+  eval "$(go run ./cmd/mcp-desync keygen)"
+
+Then start the reference target(s) with the exported %s, as shown in README.md.`, privateKeyEnv, publicKeyEnv)
+	}
+	provider, err := idp.NewFromEncodedSeed(encodedSeed)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", privateKeyEnv, err)
+	}
+	return provider, nil
+}
+
+func writeSARIF(name string, findings []sarif.Reportable) error {
+	if strings.TrimSpace(name) == "" {
+		return fmt.Errorf("sarif output name is empty")
+	}
+	base := filepath.Base(name)
+	if base != name || base == "." || base == ".." {
+		return fmt.Errorf("sarif output must be a plain filename under reports/: %q", name)
+	}
+	if err := os.MkdirAll("reports", 0o755); err != nil {
+		return fmt.Errorf("create reports dir: %w", err)
+	}
+	path := filepath.Join("reports", base)
+	if err := os.WriteFile(path, sarif.ToSARIF(findings), 0o644); err != nil {
+		return fmt.Errorf("write SARIF: %w", err)
+	}
+	fmt.Fprintf(os.Stderr, "wrote SARIF report to %s\n", path)
 	return nil
 }
 

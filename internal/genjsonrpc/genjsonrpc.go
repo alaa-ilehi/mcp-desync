@@ -85,6 +85,9 @@ func CaseVariant(base []byte) []TestCase {
 // ASCII. U+017F targets real request fields (params and arguments). U+212A
 // cannot target a real tools/call field because none contains ASCII "k"; those
 // two cases are decoder-level controls for an unknown "key" member.
+// Full-width digit cases (U+FF10-U+FF19) exercise a different Unicode
+// normalization bug class (digit-width folding) than the CVE-2026-27896 ſ/K
+// pair, so they catch parsers that normalize digits but not case-fold letters.
 func UnicodeConfusable(base []byte) []TestCase {
 	return []TestCase{
 		newCase(labelUnicodeCalibrationRaw, []byte(calibrationDay2UnicodeRaw)),
@@ -94,6 +97,15 @@ func UnicodeConfusable(base []byte) []TestCase {
 		newCase("unicode/long-s/escaped-arguments", replaceOnce(base, `"arguments"`, `"argument\u017f"`)),
 		newCase("unicode/kelvin/decoder-only-raw", appendRootMember(base, `"Key":"v"`)),
 		newCase("unicode/kelvin/decoder-only-escaped", appendRootMember(base, `"\u212Aey":"v"`)),
+		// Full-width digit U+FF10 ('０') inside an argument string value: a parser
+		// that normalizes full-width digits to ASCII will canonicalize "hell０" as
+		// "hell0", changing the observed argument hash/content. The JSON stays
+		// well-formed (the full-width rune is valid UTF-8 inside a JSON string).
+		newCase("unicode/fullwidth-digit/raw-argument-value", replaceOnce(base, `"hello"`, `"hell０"`)),
+		// Full-width digit U+FF11 ('１') inside an argument key name: a parser that
+		// normalizes full-width digits in keys will canonicalize "text１" as "text1",
+		// diverging from the strict baseline's view of the argument object.
+		newCase("unicode/fullwidth-digit/raw-argument-key", replaceOnce(base, `"text"`, `"text１"`)),
 	}
 }
 
@@ -138,11 +150,23 @@ func MalformedJSON(base []byte) []TestCase {
 	bom = append(bom, 0xEF, 0xBB, 0xBF)
 	bom = append(bom, base...)
 
+	// Well-formed request followed by a stray non-whitespace byte. A parser that
+	// stops reading at the root closing brace will accept this; a strict parser
+	// (or one using Decoder.More/EOF checks) will reject it.
+	trailingGarbage := append(append([]byte(nil), base...), 'x')
+
+	// Well-formed request followed by a second, disconnected JSON value. This
+	// exercises the same trailing-data bug class as a stray byte but with a more
+	// realistic "extra object" shape (e.g. log/stream concatenation mistakes).
+	trailingSecondObject := append(append([]byte(nil), base...), []byte(`{"jsonrpc":"2.0","id":2,"method":"tools/list"}`)...)
+
 	return []TestCase{
 		newCase("malformed/trailing-comma", trailingComma),
 		newCase("malformed/unescaped-control-char", unescapedControl),
 		newCase("malformed/truncated", truncated),
 		newCase("malformed/bom-prefix", bom),
+		newCase("malformed/trailing-data/garbage-byte", trailingGarbage),
+		newCase("malformed/trailing-data/second-object", trailingSecondObject),
 	}
 }
 

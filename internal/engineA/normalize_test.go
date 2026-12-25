@@ -53,7 +53,7 @@ func TestNormalizedCapturedResponsesMatch(t *testing.T) {
 		t.Fatalf("normalized payloads differ:\ngo:     %s\npython: %s", goNormalized, pythonNormalized)
 	}
 
-	const want = `{"content":[{"text":"{\"handled_by\":\"principal_a_path\",\"text\":\"hello\"}","type":"text"}],"structuredContent":{"handled_by":"principal_a_path","text":"hello"}}`
+	const want = `{"content":[{"text":"{\"handled_by\":\"CANARY_TOOL_A\",\"text\":\"hello\"}","type":"text"}],"structuredContent":{"handled_by":"CANARY_TOOL_A","text":"hello"}}`
 	if string(goNormalized) != want {
 		t.Errorf("normalized payload = %s, want %s", goNormalized, want)
 	}

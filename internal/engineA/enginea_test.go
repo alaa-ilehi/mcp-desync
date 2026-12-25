@@ -70,7 +70,7 @@ func TestRunCaseSendsRawBytesAndToken(t *testing.T) {
 		t.Errorf("RequestID = %q, want 1", observation.RequestID)
 	}
 	if observation.Principal != "a" || observation.Transport != "http" ||
-		observation.MessageType != "request" || observation.AcceptancePath != "http" {
+		observation.MessageType != "request" || observation.AcceptancePath != "direct" {
 		t.Errorf("unexpected observation metadata: %+v", observation)
 	}
 }
@@ -174,11 +174,11 @@ func TestRunCaseParsesSSE(t *testing.T) {
 
 func TestRunAllIgnoresTransportFraming(t *testing.T) {
 	provider := idp.New()
-	const pythonStyle = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"principal_a_path\"\n}","type":"text"}],"isError":false,"structuredContent":{"text":"hello","handled_by":"principal_a_path"}}}`
+	const pythonStyle = `{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"CANARY_TOOL_A\"\n}","type":"text"}],"isError":false,"structuredContent":{"text":"hello","handled_by":"CANARY_TOOL_A"}}}`
 
 	goTarget := newFakeTarget(t, provider, func([]byte) (int, string, string) {
 		return http.StatusOK, "text/event-stream", `event: message
-data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"handled_by\":\"principal_a_path\",\"text\":\"hello\"}"}],"structuredContent":{"handled_by":"principal_a_path","text":"hello"}}}
+data: {"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"handled_by\":\"CANARY_TOOL_A\",\"text\":\"hello\"}"}],"structuredContent":{"handled_by":"CANARY_TOOL_A","text":"hello"}}}
 
 `
 	})
@@ -243,7 +243,7 @@ func TestInterpretEnvelopes(t *testing.T) {
 		},
 		{
 			name:       "result only",
-			result:     `{"structuredContent":{"text":"hello","handled_by":"principal_a_path"}}`,
+			result:     `{"structuredContent":{"text":"hello","handled_by":"CANARY_TOOL_A"}}`,
 			wantMethod: "",
 			wantTool:   "",
 			wantArgs:   "",

@@ -48,8 +48,8 @@ func TestValidToolsCall(t *testing.T) {
 		tool      string
 		handledBy string
 	}{
-		{tool: "echo_a", handledBy: "principal_a_path"},
-		{tool: "echo_b", handledBy: "principal_b_path"},
+		{tool: "echo_a", handledBy: "CANARY_TOOL_A"},
+		{tool: "echo_b", handledBy: "CANARY_TOOL_B"},
 	}
 
 	for _, tt := range tests {
@@ -167,8 +167,8 @@ func TestVerifyOnlyProviderAcceptsExternalToken(t *testing.T) {
 	if rpc.Error != nil {
 		t.Fatalf("unexpected JSON-RPC error: %+v", *rpc.Error)
 	}
-	if got := rpc.Result.StructuredContent.HandledBy; got != "principal_a_path" {
-		t.Errorf("structuredContent.handled_by = %q, want %q", got, "principal_a_path")
+	if got := rpc.Result.StructuredContent.HandledBy; got != "CANARY_TOOL_A" {
+		t.Errorf("structuredContent.handled_by = %q, want %q", got, "CANARY_TOOL_A")
 	}
 }
 
@@ -286,8 +286,8 @@ func TestOriginValidation(t *testing.T) {
 			if rpc.Error != nil {
 				t.Fatalf("unexpected JSON-RPC error: %+v", *rpc.Error)
 			}
-			if got := rpc.Result.StructuredContent.HandledBy; got != "principal_a_path" {
-				t.Errorf("handled_by = %q, want %q", got, "principal_a_path")
+			if got := rpc.Result.StructuredContent.HandledBy; got != "CANARY_TOOL_A" {
+				t.Errorf("handled_by = %q, want %q", got, "CANARY_TOOL_A")
 			}
 		})
 	}

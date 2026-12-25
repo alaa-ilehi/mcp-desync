@@ -37,13 +37,13 @@ server = MCPServer("mcp-desync-python-current", version="0.1.0")
 @server.tool(structured_output=True)
 def echo_a(text: str) -> EchoOutput:
     """Echo text from the principal A path."""
-    return EchoOutput(text=text, handled_by="principal_a_path")
+    return EchoOutput(text=text, handled_by="CANARY_TOOL_A")
 
 
 @server.tool(structured_output=True)
 def echo_b(text: str) -> EchoOutput:
     """Echo text from the principal B path."""
-    return EchoOutput(text=text, handled_by="principal_b_path")
+    return EchoOutput(text=text, handled_by="CANARY_TOOL_B")
 
 
 def _bearer_token(header: str | None) -> str | None:

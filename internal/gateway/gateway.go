@@ -34,12 +34,21 @@ type gateway struct {
 // between Mcp-Name and params.name, and forwards accepted requests to
 // backendURL.
 func New(backendURL string, provider *idp.IDP) http.Handler {
+	return NewWithLogger(backendURL, provider, log.New(os.Stderr, "", 0))
+}
+
+// NewWithLogger is like New but uses the provided logger for structured
+// decision lines (useful for tests and embedding).
+func NewWithLogger(backendURL string, provider *idp.IDP, logger *log.Logger) http.Handler {
 	u, err := url.Parse(backendURL)
 	if err != nil {
 		panic("gateway: parse backend URL: " + err.Error())
 	}
 	if u.Scheme == "" || u.Host == "" {
 		panic("gateway: backend URL must include scheme and host: " + backendURL)
+	}
+	if logger == nil {
+		logger = log.New(os.Stderr, "", 0)
 	}
 
 	return &gateway{
@@ -51,7 +60,7 @@ func New(backendURL string, provider *idp.IDP) http.Handler {
 				return http.ErrUseLastResponse
 			},
 		},
-		logger: log.New(os.Stderr, "", 0),
+		logger: logger,
 	}
 }
 
@@ -154,12 +163,21 @@ func (g *gateway) logDecision(decision, principal string, meta requestMetadata) 
 		principal = "none"
 	}
 
+	forwardedAs := "none"
+	switch decision {
+	case decisionAllowed, decisionForwardedNoHeader:
+		if meta.bodyNameOK {
+			forwardedAs = meta.bodyName
+		}
+	}
+
 	g.logger.Printf(
-		"decision=%s principal=%s tool_name_header=%s tool_name_body=%s request_id=%s",
+		"decision=%s principal=%s tool_name_header=%s tool_name_body=%s forwarded_as=%s request_id=%s",
 		decision,
 		principal,
 		headerName,
 		bodyName,
+		forwardedAs,
 		meta.requestID,
 	)
 }

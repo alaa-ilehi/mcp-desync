@@ -167,7 +167,7 @@ func TestMatchingMcpNameForwards(t *testing.T) {
 	}
 
 	assertLog(t, gw,
-		"decision=allowed principal=Principal A tool_name_header=echo tool_name_body=echo request_id=1")
+		"decision=allowed principal=Principal A tool_name_header=echo tool_name_body=echo forwarded_as=echo request_id=1")
 }
 
 func TestMismatchedMcpNameBlocks(t *testing.T) {
@@ -188,7 +188,7 @@ func TestMismatchedMcpNameBlocks(t *testing.T) {
 	}
 
 	assertLog(t, gw,
-		"decision=rejected-mismatch principal=Principal A tool_name_header=other tool_name_body=echo request_id=1")
+		"decision=rejected-mismatch principal=Principal A tool_name_header=other tool_name_body=echo forwarded_as=none request_id=1")
 }
 
 func TestUnauthorizedPrecedesMcpNameCheck(t *testing.T) {
@@ -229,7 +229,7 @@ func TestUnauthorizedPrecedesMcpNameCheck(t *testing.T) {
 			}
 
 			assertLog(t, gw,
-				"decision=rejected-auth principal=none tool_name_header=other tool_name_body=echo request_id=1")
+				"decision=rejected-auth principal=none tool_name_header=other tool_name_body=echo forwarded_as=none request_id=1")
 		})
 	}
 }
@@ -252,5 +252,5 @@ func TestMissingMcpNameHeaderForwards(t *testing.T) {
 	}
 
 	assertLog(t, gw,
-		"decision=forwarded-no-header principal=Principal A tool_name_header=absent tool_name_body=echo request_id=1")
+		"decision=forwarded-no-header principal=Principal A tool_name_header=absent tool_name_body=echo forwarded_as=echo request_id=1")
 }

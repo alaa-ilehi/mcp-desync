@@ -87,10 +87,10 @@ func TestGenerateAll(t *testing.T) {
 	minimums := map[string]int{
 		"duplicate-key": 4,
 		"case":          6,
-		"unicode":       2,
+		"unicode":       9,
 		"numeric-id":    5,
 		"batch":         3,
-		"malformed":     4,
+		"malformed":     6,
 	}
 	for prefix, want := range minimums {
 		if got := counts[prefix]; got < want {
@@ -122,6 +122,9 @@ func TestUnicodeConfusableTargets(t *testing.T) {
 		// U+212A cases are decoder-level controls, not real tools/call fields.
 		{"unicode/kelvin/decoder-only-raw", "Key"},
 		{"unicode/kelvin/decoder-only-escaped", `\u212Aey`},
+		// Full-width digits target a different normalization bug class than ſ/K.
+		{"unicode/fullwidth-digit/raw-argument-value", "hell\uFF10"},
+		{"unicode/fullwidth-digit/raw-argument-key", "text\uFF11"},
 	}
 	for _, check := range checks {
 		tc, ok := cases[check.label]

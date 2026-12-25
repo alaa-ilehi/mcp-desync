@@ -93,7 +93,7 @@ curl -sS -D - -X POST http://127.0.0.1:8082/mcp \
 Expected HTTP 200 response:
 
 ```json
-{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"principal_a_path\"\n}","type":"text"}],"isError":false,"resultType":"complete","structuredContent":{"text":"hello","handled_by":"principal_a_path"},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"mcp-desync-python-current","version":"0.1.0"}}}}
+{"jsonrpc":"2.0","id":1,"result":{"content":[{"text":"{\n  \"text\": \"hello\",\n  \"handled_by\": \"CANARY_TOOL_A\"\n}","type":"text"}],"isError":false,"resultType":"complete","structuredContent":{"text":"hello","handled_by":"CANARY_TOOL_A"},"_meta":{"io.modelcontextprotocol/serverInfo":{"name":"mcp-desync-python-current","version":"0.1.0"}}}}
 ```
 
 Without `Authorization`, the same request returns HTTP 401:

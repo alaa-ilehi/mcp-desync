@@ -18,13 +18,14 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/alaa-ilehi/mcp-desync/calibration/seeded-bugs"
+	seededbugs "github.com/alaa-ilehi/mcp-desync/calibration/seeded-bugs"
 	enginea "github.com/alaa-ilehi/mcp-desync/internal/engineA"
 	engineb "github.com/alaa-ilehi/mcp-desync/internal/engineB"
 	"github.com/alaa-ilehi/mcp-desync/internal/gateway"
 	"github.com/alaa-ilehi/mcp-desync/internal/genjsonrpc"
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
 	"github.com/alaa-ilehi/mcp-desync/internal/oracle"
+	"github.com/alaa-ilehi/mcp-desync/internal/repoloc"
 	"github.com/alaa-ilehi/mcp-desync/internal/sarif"
 )
 
@@ -151,6 +152,7 @@ func (b *syncBuffer) String() string {
 func runAll(args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	repoRootFlag := flags.String("repo-root", "", "path to the mcp-desync repo checkout (or set MCP_DESYNC_REPO)")
 	goPort := flags.String("go-port", "8081", "port for go-current target")
 	pythonPort := flags.String("python-port", "8082", "port for python-current target")
 	gatewayPort := flags.String("gateway-port", defaultGatewayPort, "port for gateway")
@@ -161,10 +163,11 @@ func runAll(args []string) error {
 		return fmt.Errorf("run takes no positional arguments")
 	}
 
-	root, err := findRepoRoot()
+	root, err := repoloc.Locate(*repoRootFlag)
 	if err != nil {
 		return err
 	}
+	fmt.Fprintf(os.Stderr, "Using mcp-desync repo at: %s\n", root)
 
 	pythonBin := filepath.Join(root, "targets", "python-current", ".venv", "bin", "python")
 	if _, err := os.Stat(pythonBin); err != nil {
@@ -375,27 +378,6 @@ func printTierSummary(w io.Writer, name string, findings []sarif.Reportable) {
 	fmt.Fprintf(w, "%s: total=%d none=%d syntactic=%d semantic=%d security=%d exploitable=%d\n",
 		name, len(findings),
 		counts[oracle.TierNone], counts[oracle.TierSyntactic], counts[oracle.TierSemantic], counts[oracle.TierSecurity], counts[oracle.TierExploitable])
-}
-
-func findRepoRoot() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", err
-	}
-	dir := cwd
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			// confirm it's this repo root (has targets/ and calibration/)
-			if _, err := os.Stat(filepath.Join(dir, "targets", "go-current")); err == nil {
-				return dir, nil
-			}
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", fmt.Errorf("could not find mcp-desync repo root from %s (run from the repository root)", cwd)
-		}
-		dir = parent
-	}
 }
 
 func withEnv(base []string, overrides ...string) []string {

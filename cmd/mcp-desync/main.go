@@ -7,19 +7,24 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
+	seededbugs "github.com/alaa-ilehi/mcp-desync/calibration/seeded-bugs"
 	enginea "github.com/alaa-ilehi/mcp-desync/internal/engineA"
 	engineb "github.com/alaa-ilehi/mcp-desync/internal/engineB"
 	"github.com/alaa-ilehi/mcp-desync/internal/genjsonrpc"
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
+	"github.com/alaa-ilehi/mcp-desync/internal/repoloc"
 	"github.com/alaa-ilehi/mcp-desync/internal/sarif"
 )
 
@@ -35,20 +40,24 @@ const usageText = `mcp-desync: MCP desynchronization research harness
 
 Usage:
   mcp-desync keygen
-  mcp-desync run [-go-port 8081] [-python-port 8082] [-gateway-port 8080]
+  mcp-desync run [--repo-root PATH] [-go-port 8081] [-python-port 8082] [-gateway-port 8080]
+  mcp-desync calibrate [--repo-root PATH]
   mcp-desync gateway -listen 127.0.0.1:8080 -backend http://127.0.0.1:8081/mcp
-  mcp-desync enginea [-go URL] [-python URL] [-sarif NAME]
-  mcp-desync engineb [-gateway URL] [-backend URL] [-sarif NAME]
+  mcp-desync enginea [--repo-root PATH] [-go URL] [-python URL] [-sarif NAME]
+  mcp-desync engineb [--repo-root PATH] [-gateway URL] [-backend URL] [-sarif NAME]
 
 Commands:
-  keygen    Generate a throwaway Ed25519 key pair and print shell exports.
-  run       Start go-current, python-current, and the gateway, wait for
-            health, run calibration + Engine A + Engine B, write SARIF
-            reports, print a per-tier summary, then clean up.
-  gateway   Run the reference gateway (used by "run"; requires MCP_IDP_PUBLIC_KEY).
-  enginea   Run Engine A body-only JSON-RPC mutations against live targets.
-  engineb   Run Engine B Mcp-Name header/body mismatch cases through the gateway.
+  keygen     Generate a throwaway Ed25519 key pair and print shell exports.
+  run        Start go-current, python-current, and the gateway, wait for
+             health, run calibration + Engine A + Engine B, write SARIF
+             reports, print a per-tier summary, then clean up.
+  calibrate  Run the synthetic seeded-bug calibration and the CVE-2026-27896
+             fixture (requires the repo checkout).
+  gateway    Run the reference gateway (used by "run"; requires MCP_IDP_PUBLIC_KEY).
+  enginea    Run Engine A body-only JSON-RPC mutations against live targets.
+  engineb    Run Engine B Mcp-Name header/body mismatch cases through the gateway.
 
+Global (run/calibrate/enginea/engineb): --repo-root PATH (or set MCP_DESYNC_REPO).
 Run "<command> -h" for flags.
 `
 
@@ -64,6 +73,8 @@ func main() {
 		err = runKeygen(os.Stdout, os.Args[2:])
 	case "run":
 		err = runAll(os.Args[2:])
+	case "calibrate":
+		err = runCalibrate(os.Args[2:])
 	case "gateway":
 		err = runGateway(os.Args[2:])
 	case "enginea":
@@ -106,6 +117,7 @@ func runKeygen(w io.Writer, args []string) error {
 func runEngineA(args []string) error {
 	flags := flag.NewFlagSet("enginea", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	repoRootFlag := flags.String("repo-root", "", "path to the mcp-desync repo checkout (or set MCP_DESYNC_REPO)")
 	goURL := flags.String("go", defaultGoURL, "base URL of the Go reference target")
 	pythonURL := flags.String("python", defaultPythonURL, "base URL of the Python reference target")
 	sarifOut := flags.String("sarif", "", "write SARIF 2.1.0 to reports/<name> (optional)")
@@ -115,6 +127,12 @@ func runEngineA(args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("enginea takes no positional arguments")
 	}
+
+	root, err := repoloc.Locate(*repoRootFlag)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Using mcp-desync repo at: %s\n", root)
 
 	provider, err := providerFromEnv()
 	if err != nil {
@@ -151,6 +169,7 @@ func runEngineA(args []string) error {
 func runEngineB(args []string) error {
 	flags := flag.NewFlagSet("engineb", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
+	repoRootFlag := flags.String("repo-root", "", "path to the mcp-desync repo checkout (or set MCP_DESYNC_REPO)")
 	gatewayURL := flags.String("gateway", "http://127.0.0.1:8080", "base URL of the reference gateway")
 	backendURL := flags.String("backend", defaultGoURL, "base URL of the backend target (direct side-probe)")
 	sarifOut := flags.String("sarif", "", "write SARIF 2.1.0 to reports/<name> (optional)")
@@ -160,6 +179,12 @@ func runEngineB(args []string) error {
 	if flags.NArg() != 0 {
 		return fmt.Errorf("engineb takes no positional arguments")
 	}
+
+	root, err := repoloc.Locate(*repoRootFlag)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Using mcp-desync repo at: %s\n", root)
 
 	provider, err := providerFromEnv()
 	if err != nil {
@@ -179,6 +204,49 @@ func runEngineB(args []string) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func runCalibrate(args []string) error {
+	flags := flag.NewFlagSet("calibrate", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	repoRootFlag := flags.String("repo-root", "", "path to the mcp-desync repo checkout (or set MCP_DESYNC_REPO)")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return fmt.Errorf("calibrate takes no positional arguments")
+	}
+
+	root, err := repoloc.Locate(*repoRootFlag)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Using mcp-desync repo at: %s\n", root)
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	fmt.Fprintln(os.Stdout, "== Calibration (synthetic seeded bugs) ==")
+	calResults := seededbugs.Evaluate()
+	fmt.Print(seededbugs.RenderTable(calResults))
+	calCaught, calTotal := 0, len(calResults)
+	for _, r := range calResults {
+		if r.Caught {
+			calCaught++
+		}
+	}
+	fmt.Fprintf(os.Stdout, "calibration: %d/%d seeded bugs detected\n\n", calCaught, calTotal)
+
+	fmt.Fprintln(os.Stdout, "== Calibration (CVE-2026-27896 fixture) ==")
+	cveDir := filepath.Join(root, "calibration", "go-cve-2026-27896")
+	if err := runCmd(ctx, cveDir, withEnv(os.Environ(), "GOWORK=off"), "go", "test", "-count=1", "."); err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return fmt.Errorf("CVE calibration: %w", err)
+	}
+	fmt.Fprintf(os.Stdout, "\ncalibration: %d/%d seeded bugs detected; CVE-2026-27896 fixture: ok\n", calCaught, calTotal)
 	return nil
 }
 

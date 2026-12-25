@@ -16,10 +16,21 @@ _Status as of 2026-12-25._
 
 ## One command (end to end)
 
-From the repository root, with the prerequisites below satisfied:
+From inside the repo checkout (no flag needed; the directory-walk finds `go.work`):
 
 ```sh
 go run ./cmd/mcp-desync run
+```
+
+After installing the binary, you can run it from any directory by pointing it at
+the repo checkout (explicit flag wins; `MCP_DESYNC_REPO` also works):
+
+```sh
+go install ./cmd/mcp-desync@latest   # or: go install ./cmd/mcp-desync
+cd /tmp
+mcp-desync run --repo-root /path/to/mcp-desync
+# or:
+MCP_DESYNC_REPO=/path/to/mcp-desync mcp-desync run
 ```
 
 `run` generates a fresh throwaway Ed25519 key pair, starts `go-current`,
@@ -139,6 +150,12 @@ observation.
 
 ## Manual / advanced commands
 
+`run`, `calibrate`, `enginea`, and `engineb` locate repo-relative resources in
+this order: `--repo-root <path>` (validated by `<path>/go.work`), then
+`MCP_DESYNC_REPO`, then walking upward from the current working directory to a
+`go.work` (like git). If none resolve, the command errors with guidance (no
+silent fallback). `keygen` needs no repo checkout.
+
 ```sh
 # generate/apply a throwaway key (for manual runs)
 eval "$(go run ./cmd/mcp-desync keygen)"
@@ -149,11 +166,14 @@ eval "$(go run ./cmd/mcp-desync keygen)"
 go run ./cmd/mcp-desync gateway -listen 127.0.0.1:8080 -backend http://127.0.0.1:8081/mcp
 
 # run engines individually (require running targets/gateway as above)
-go run ./cmd/mcp-desync enginea
-go run ./cmd/mcp-desync engineb -gateway http://127.0.0.1:8080 -backend http://127.0.0.1:8081
+go run ./cmd/mcp-desync enginea                       # from inside the repo (walk finds it)
+go run ./cmd/mcp-desync engineb --repo-root /path/to/mcp-desync -gateway http://127.0.0.1:8080 -backend http://127.0.0.1:8081
+MCP_DESYNC_REPO=/path/to/mcp-desync mcp-desync enginea
 
-# calibration table
-go run ./calibration/seeded-bugs/cmd/report
+# calibration (standalone; works from outside the repo with --repo-root / env)
+go run ./cmd/mcp-desync calibrate
+mcp-desync calibrate --repo-root /path/to/mcp-desync
+MCP_DESYNC_REPO=/path/to/mcp-desync mcp-desync calibrate
 ```
 
 ## Tests

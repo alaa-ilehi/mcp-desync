@@ -5,12 +5,12 @@ Pinned Python MCP SDK reference target. It exposes the same `echo_a` and
 
 ## Pins
 
-| Package | Pin | Checked |
-| --- | --- | --- |
-| Python | `3.14.11` | `requires-python` in `pyproject.toml` |
-| `mcp` | `2.3.0` | latest stable as of 2026-12-12 |
-| `cryptography` | `51.0.1` | latest stable as of 2026-12-12 |
-| `pytest` | `9.2.0` | latest stable as of 2026-12-12 |
+| Package | Pin |
+| --- | --- |
+| Python | `3.14.11` |
+| `mcp` | `2.4.1` |
+| `cryptography` | `51.0.1` |
+| `pytest` | `9.2.0` |
 
 `uv.lock` pins the complete transitive dependency set.
 

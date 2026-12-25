@@ -36,8 +36,13 @@ const (
 	privateKeyEnv = "MCP_IDP_PRIVATE_KEY"
 	publicKeyEnv  = "MCP_IDP_PUBLIC_KEY"
 
-	defaultGoURL     = "http://127.0.0.1:8081"
-	defaultPythonURL = "http://127.0.0.1:8082"
+	defaultGoPort      = 8081
+	defaultPythonPort  = 8082
+	defaultGatewayPort = 8080
+
+	defaultGoURL      = "http://127.0.0.1:8081"
+	defaultPythonURL  = "http://127.0.0.1:8082"
+	defaultGatewayURL = "http://127.0.0.1:8080"
 )
 
 const usageText = `mcp-desync: MCP desynchronization research harness
@@ -63,6 +68,8 @@ Commands:
 
 Global option: --plain (disable styling; accepted before or after any command).
 Repo-backed commands accept --repo-root PATH (or MCP_DESYNC_REPO).
+run defaults: go-current=8081, python-current=8082, gateway=8080;
+busy defaults fall back to the next available loopback port unless explicitly set.
 Run "<command> -h" for flags.
 `
 
@@ -76,6 +83,8 @@ func main() {
 		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(2)
 	}
+
+	printCommandBanner(args[0])
 
 	switch args[0] {
 	case "keygen":
@@ -102,6 +111,25 @@ func main() {
 		fmt.Fprintf(os.Stderr, "mcp-desync: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func printCommandBanner(command string) {
+	info, err := os.Stdout.Stat()
+	isTTY := err == nil && info.Mode()&os.ModeCharDevice != 0
+	_, noColor := os.LookupEnv("NO_COLOR")
+	writeCommandBanner(os.Stdout, command, lipgloss.Writer.Profile, noColor, isTTY)
+}
+
+func writeCommandBanner(w io.Writer, command string, profile colorprofile.Profile, noColor, isTTY bool) {
+	switch command {
+	case "calibrate", "enginea", "engineb", "run":
+	default:
+		return
+	}
+	if profile == colorprofile.NoTTY || noColor || !isTTY {
+		return
+	}
+	fmt.Fprintln(w, style.Banner())
 }
 
 func parseGlobalFlags(args []string) ([]string, error) {
@@ -209,7 +237,7 @@ func runEngineB(args []string) error {
 	flags := flag.NewFlagSet("engineb", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	repoRootFlag := flags.String("repo-root", "", "path to the mcp-desync repo checkout (or set MCP_DESYNC_REPO)")
-	gatewayURL := flags.String("gateway", "http://127.0.0.1:8080", "base URL of the reference gateway")
+	gatewayURL := flags.String("gateway", defaultGatewayURL, "base URL of the reference gateway")
 	backendURL := flags.String("backend", defaultGoURL, "base URL of the backend target (direct side-probe)")
 	sarifOut := flags.String("sarif", "", "write SARIF 2.1.0 to reports/<name> (optional)")
 	if err := flags.Parse(args); err != nil {

@@ -11,23 +11,13 @@ import (
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
 )
 
-// Fixture capture note (2026-12-24):
+// Fixture capture note:
 //
-// Both fixtures are verbatim HTTP response bodies captured with curl against
-// the pinned reference targets for the same logical tools/call echo_a/"hello"
-// request (genjsonrpc.BaseRequest()), authenticated with a shared Ed25519 key:
+// The fixtures are verbatim HTTP response bodies for the same authenticated
+// tools/call echo_a/"hello" request to the pinned reference targets:
 //
-//	curl -sS -X POST http://127.0.0.1:<port>/mcp \
-//	  -H 'Content-Type: application/json' \
-//	  -H 'Accept: application/json, text/event-stream' \
-//	  -H "Authorization: Bearer $TOKEN" \
-//	  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"echo_a","arguments":{"text":"hello"}}}'
-//
-// go-current-echo-a.sse is the text/event-stream body from targets/go-current
-// (go-sdk v1.8.0); python-current-echo-a.json is the application/json body from
-// targets/python-current (mcp 2.3.0). They are saved byte-for-byte as received,
-// including the SSE "event: message" framing and Python's pretty-printed JSON
-// embedded in content[0].text. See calibration note for the Day 3 framing gap.
+// The Go fixture preserves SSE framing; the Python fixture preserves its
+// JSON response and embedded pretty-printed content.
 func TestNormalizedCapturedResponsesMatch(t *testing.T) {
 	goBody, err := os.ReadFile(filepath.Join("testdata", "go-current-echo-a.sse"))
 	if err != nil {

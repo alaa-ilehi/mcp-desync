@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,20 +34,43 @@ import (
 )
 
 const (
-	defaultGatewayPort  = "8080"
-	runReadinessTimeout = 45 * time.Second
+	runReadinessTimeout                = 45 * time.Second
+	windowsWSAEADDRINUSE syscall.Errno = 10048
+	windowsWSAEACCES     syscall.Errno = 10013
 )
 
 func runGateway(args []string) error {
 	flags := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	listen := flags.String("listen", "127.0.0.1:"+defaultGatewayPort, "listen address (host:port)")
+	defaultListen := net.JoinHostPort("127.0.0.1", strconv.Itoa(defaultGatewayPort))
+	listen := flags.String("listen", defaultListen, "listen address (host:port)")
 	backend := flags.String("backend", defaultGoURL+"/mcp", "backend MCP endpoint URL")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("gateway takes no positional arguments")
+	}
+	listenExplicit := false
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "listen" {
+			listenExplicit = true
+		}
+	})
+	if !listenExplicit {
+		blocked := map[int]struct{}{
+			defaultGoPort:     {},
+			defaultPythonPort: {},
+		}
+		port, fallback, err := findAvailablePort(defaultGatewayPort, blocked)
+		if err != nil {
+			return fmt.Errorf("select gateway listen port: %w", err)
+		}
+		*listen = net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		if fallback {
+			fmt.Fprintln(os.Stderr, style.StatusLine(true, fmt.Sprintf(
+				"gateway default port %d unavailable; using %d", defaultGatewayPort, port)))
+		}
 	}
 	pub := strings.TrimSpace(os.Getenv(publicKeyEnv))
 	if pub == "" {
@@ -146,22 +171,25 @@ func runAll(args []string) error {
 	flags := flag.NewFlagSet("run", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	repoRootFlag := flags.String("repo-root", "", "path to the mcp-desync repo checkout (or set MCP_DESYNC_REPO)")
-	goPort := flags.String("go-port", "8081", "port for go-current target")
-	pythonPort := flags.String("python-port", "8082", "port for python-current target")
-	gatewayPort := flags.String("gateway-port", defaultGatewayPort, "port for gateway")
+	goPort := flags.String("go-port", strconv.Itoa(defaultGoPort), "port for go-current target (busy default falls back when omitted)")
+	pythonPort := flags.String("python-port", strconv.Itoa(defaultPythonPort), "port for python-current target (busy default falls back when omitted)")
+	gatewayPort := flags.String("gateway-port", strconv.Itoa(defaultGatewayPort), "port for gateway (busy default falls back when omitted)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("run takes no positional arguments")
 	}
+	explicitPorts := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) {
+		explicitPorts[f.Name] = true
+	})
 
 	root, err := repoloc.Locate(*repoRootFlag)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Using mcp-desync repo at: %s\n", root)
-	fmt.Fprintln(os.Stdout, style.Banner("mcp-desync · run"))
 
 	pythonBin := filepath.Join(root, "targets", "python-current", ".venv", "bin", "python")
 	if runtime.GOOS == "windows" {
@@ -197,10 +225,6 @@ func runAll(args []string) error {
 	}
 	defer cleanup()
 
-	goURL := "http://127.0.0.1:" + *goPort
-	pythonURL := "http://127.0.0.1:" + *pythonPort
-	gatewayURL := "http://127.0.0.1:" + *gatewayPort
-
 	goDir := filepath.Join(root, "targets", "go-current")
 	goBinary := filepath.Join(tempDir, "go-current")
 	if runtime.GOOS == "windows" {
@@ -209,6 +233,31 @@ func runAll(args []string) error {
 	if err := runCmd(ctx, goDir, withEnv(baseEnv, "GOWORK=off"), "go", "build", "-o", goBinary, "."); err != nil {
 		return fmt.Errorf("build go-current: %w", err)
 	}
+
+	selections, err := resolvePorts([]portRequest{
+		{name: "go-current", defaultPort: defaultGoPort, requested: *goPort, explicit: explicitPorts["go-port"]},
+		{name: "python-current", defaultPort: defaultPythonPort, requested: *pythonPort, explicit: explicitPorts["python-port"]},
+		{name: "gateway", defaultPort: defaultGatewayPort, requested: *gatewayPort, explicit: explicitPorts["gateway-port"]},
+	})
+	if err != nil {
+		return err
+	}
+	for _, selection := range selections {
+		if selection.fallback {
+			fmt.Fprintln(os.Stderr, style.StatusLine(true, fmt.Sprintf(
+				"%s default port %d unavailable; using %d",
+				selection.name, selection.defaultPort, selection.port)))
+		}
+	}
+	*goPort = strconv.Itoa(selections[0].port)
+	*pythonPort = strconv.Itoa(selections[1].port)
+	*gatewayPort = strconv.Itoa(selections[2].port)
+
+	goURL := "http://127.0.0.1:" + *goPort
+	pythonURL := "http://127.0.0.1:" + *pythonPort
+	gatewayURL := "http://127.0.0.1:" + *gatewayPort
+
+	fmt.Fprintln(os.Stdout, style.Title("mcp-desync · run"))
 
 	goProc, err := startManaged(ctx, "go-current", goDir, baseEnv, goBinary, "-port", *goPort)
 	if err != nil {
@@ -309,6 +358,137 @@ func runAll(args []string) error {
 		return nil
 	}
 	return nil
+}
+
+type portRequest struct {
+	name        string
+	defaultPort int
+	requested   string
+	explicit    bool
+}
+
+type portSelection struct {
+	name        string
+	defaultPort int
+	port        int
+	fallback    bool
+}
+
+func resolvePorts(requests []portRequest) ([]portSelection, error) {
+	defaultPorts := make(map[int]struct{}, len(requests))
+	explicitPorts := make(map[int]struct{}, len(requests))
+	explicitValues := make([]int, len(requests))
+	for i, request := range requests {
+		if request.defaultPort < 1 || request.defaultPort > 65535 {
+			return nil, fmt.Errorf("%s default port %d is invalid", request.name, request.defaultPort)
+		}
+		defaultPorts[request.defaultPort] = struct{}{}
+		if !request.explicit {
+			continue
+		}
+		port, err := strconv.Atoi(request.requested)
+		if err != nil || port < 1 || port > 65535 {
+			return nil, fmt.Errorf("invalid %s port %q", request.name, request.requested)
+		}
+		if _, duplicate := explicitPorts[port]; duplicate {
+			return nil, fmt.Errorf("multiple services explicitly requested port %d", port)
+		}
+		explicitPorts[port] = struct{}{}
+		explicitValues[i] = port
+	}
+
+	selections := make([]portSelection, len(requests))
+	usedPorts := make(map[int]struct{}, len(requests))
+	for i, request := range requests {
+		selection := portSelection{name: request.name, defaultPort: request.defaultPort}
+		if request.explicit {
+			selection.port = explicitValues[i]
+			usedPorts[selection.port] = struct{}{}
+			selections[i] = selection
+			continue
+		}
+
+		blocked := make(map[int]struct{}, len(defaultPorts)+len(explicitPorts)+len(usedPorts))
+		for port := range defaultPorts {
+			if port != request.defaultPort {
+				blocked[port] = struct{}{}
+			}
+		}
+		for port := range explicitPorts {
+			blocked[port] = struct{}{}
+		}
+		for port := range usedPorts {
+			blocked[port] = struct{}{}
+		}
+		port, fallback, err := findAvailablePort(request.defaultPort, blocked)
+		if err != nil {
+			return nil, fmt.Errorf("select %s port: %w", request.name, err)
+		}
+		selection.port = port
+		selection.fallback = fallback
+		usedPorts[port] = struct{}{}
+		selections[i] = selection
+	}
+	return selections, nil
+}
+
+func findAvailablePort(preferred int, blocked map[int]struct{}) (int, bool, error) {
+	if preferred < 1 || preferred > 65535 {
+		return 0, false, fmt.Errorf("port %d is invalid", preferred)
+	}
+	if _, unavailable := blocked[preferred]; !unavailable {
+		available, err := canBindLoopback(preferred)
+		if err != nil {
+			return 0, false, err
+		}
+		if available {
+			return preferred, false, nil
+		}
+	}
+
+	const firstPort = 1024
+	const lastPort = 65535
+	const portCount = lastPort - firstPort + 1
+	start := preferred + 1
+	if start < firstPort || start > lastPort {
+		start = firstPort
+	}
+	for offset := 0; offset < portCount; offset++ {
+		candidate := firstPort + (start-firstPort+offset)%portCount
+		if candidate == preferred {
+			continue
+		}
+		if _, unavailable := blocked[candidate]; unavailable {
+			continue
+		}
+		available, err := canBindLoopback(candidate)
+		if err != nil {
+			return 0, false, err
+		}
+		if available {
+			return candidate, true, nil
+		}
+	}
+	return 0, false, errors.New("no available loopback TCP port found")
+}
+
+// Binding the exact loopback port detects listeners that a connection probe
+// could miss; the temporary listener closes just before the managed process binds.
+func canBindLoopback(port int) (bool, error) {
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	if err != nil {
+		var errno syscall.Errno
+		if errors.Is(err, syscall.EADDRINUSE) ||
+			(errors.As(err, &errno) &&
+				(errno == windowsWSAEADDRINUSE || errno == syscall.EACCES || errno == windowsWSAEACCES)) {
+			return false, nil
+		}
+		return false, err
+	}
+	if err := listener.Close(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func startupError(name string, p *managedProc, err error) error {

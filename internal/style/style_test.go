@@ -77,18 +77,25 @@ func TestFindingsTableContentWithoutColor(t *testing.T) {
 	}
 }
 
-func TestBannerWithoutColor(t *testing.T) {
+func TestBannerMatchesExactLiteral(t *testing.T) {
 	oldProfile := lipgloss.Writer.Profile
-	t.Cleanup(func() { lipgloss.Writer.Profile = oldProfile })
+	oldBackgroundOnce := backgroundOnce
+	oldDarkBackground := darkBackground
+	oldBackgroundDetector := backgroundDetector
+	t.Cleanup(func() {
+		lipgloss.Writer.Profile = oldProfile
+		backgroundOnce = oldBackgroundOnce
+		darkBackground = oldDarkBackground
+		backgroundDetector = oldBackgroundDetector
+	})
 	lipgloss.Writer.Profile = colorprofile.NoTTY
+	backgroundOnce = sync.Once{}
+	darkBackground = false
+	backgroundDetector = func() bool { return false }
 
-	got := Banner("mcp-desync · run")
-	for _, want := range []string{"╭", "mcp-desync · run", "╰"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("Banner() missing %q:\n%s", want, got)
-		}
-	}
-	if strings.Contains(got, "\x1b[") {
-		t.Errorf("Banner() contains ANSI escapes with NoTTY profile:\n%q", got)
+	got := Banner()
+	want := "     ___\n    |_  |\n    |_|_|----+  mcp-desync\n    |   |    |  protocol desync harness\n    |___|----+"
+	if got != want {
+		t.Fatalf("Banner() = %q, want %q", got, want)
 	}
 }

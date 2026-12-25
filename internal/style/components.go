@@ -2,7 +2,6 @@ package style
 
 import (
 	"strings"
-	"unicode/utf8"
 
 	"charm.land/lipgloss/v2"
 )
@@ -11,11 +10,15 @@ func Title(s string) string {
 	return lipgloss.Sprint(lipgloss.NewStyle().Foreground(Accent).Bold(true).Render(s))
 }
 
-func Banner(s string) string {
-	width := utf8.RuneCountInString(s)
-	border := strings.Repeat("─", width+4)
-	text := "╭" + border + "╮\n│  " + s + "  │\n╰" + border + "╯"
-	return lipgloss.Sprint(lipgloss.NewStyle().Foreground(Accent).Bold(true).Render(text))
+const bannerArt = "     ___\n    |_  |\n    |_|_|----+  mcp-desync\n    |   |    |  protocol desync harness\n    |___|----+"
+
+func Banner() string {
+	style := lipgloss.NewStyle().Foreground(Accent).Bold(true).Inline(true)
+	lines := strings.Split(bannerArt, "\n")
+	for i := range lines {
+		lines[i] = style.Render(lines[i])
+	}
+	return lipgloss.Sprint(strings.Join(lines, "\n"))
 }
 
 func Label(s string) string {

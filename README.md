@@ -1,44 +1,49 @@
 # mcp-desync
 
-`mcp-desync` tests whether MCP implementations and gateways interpret a request
-consistently. The spec mirrors request fields into HTTP headers for gateway
-routing, giving the same request two sources of truth—a shape associated with
-HTTP request smuggling.
+Differential testing for MCP implementations and gateways: does everyone
+agree on what a request means?
+
+The MCP spec mirrors request fields into HTTP headers so gateways can route
+without parsing the body. That gives each request two descriptions — one a
+gateway trusts, one the backend executes. Same shape of problem that caused
+HTTP request smuggling in earlier infrastructure.
 
 <!-- SCREENSHOT: terminal showing the banner + mcp-desync run output -->
 ![mcp-desync banner and run output](docs/images/banner-run.png)
 
-## What it actually does
+## What it does
 
 **Engine A** sends 35 body-only JSON-RPC mutations to the Go and Python
-reference SDK servers, then compares their normalized observations. It
-minimizes semantic and higher-tier disagreements.
+reference SDK servers and compares their normalized observations,
+minimizing any semantic-or-higher disagreement to its smallest reproducer.
 
-**Engine B** sends 18 `Mcp-Name` and `Mcp-Method` header/body cases through the
-reference gateway and compares gateway and backend observations. Its cases
-include mismatches, duplicate values, and independent checks of both headers.
+**Engine B** sends 18 `Mcp-Name`/`Mcp-Method` header-vs-body cases through
+the reference gateway and compares the gateway's decision against the
+backend's actual execution — mismatches, duplicate header values, and
+independent-enforcement checks for each header.
 
-## Calibration, stated honestly with real numbers
+## Calibration
 
 <!-- SCREENSHOT: mcp-desync calibrate output showing CVE-2026-27896
      PASS and the seeded-bug detection rate -->
 ![mcp-desync calibrate output](docs/images/calibrate-output.png)
 
-The CVE-2026-27896 fixture passes, and the synthetic calibration detects 14 of
-14 seeded behaviors. These results show coverage of those specific known cases,
-not general detection accuracy. The integrated `run` performs calibration
-before the engines and stops if the CVE fixture fails.
+Before either engine runs, `calibrate` reproduces CVE-2026-27896 against a
+known-vulnerable SDK build and confirms a patched build no longer has it,
+then runs 14 synthetic seeded bugs and reports how many it catches
+(currently 14/14). This proves the detector works against known cases — it
+is not a measure of general accuracy. `run` calibrates first and stops if
+the CVE fixture fails.
 
-## Install and run
-
-From the checkout:
+## Install
 
 ```sh
 go install ./cmd/mcp-desync
 ```
 
-Add `$(go env GOBIN)` or `$(go env GOPATH)/bin` to `PATH`. The Python reference
-target needs Python 3.14.11 and its pinned environment:
+Add `$(go env GOBIN)` or `$(go env GOPATH)/bin` to `PATH`.
+
+The Python reference target needs Python 3.14.11:
 
 ```sh
 uv python install 3.14.11
@@ -47,8 +52,15 @@ uv sync --python 3.14.11
 cd ../..
 ```
 
-For manual target runs, generate and apply local key exports, then calibrate;
-start the reference servers and gateway before running either engine:
+## Run
+
+Managed (generates its own key, starts everything):
+
+```sh
+mcp-desync run
+```
+
+Manual (you control each step — useful for debugging a single engine):
 
 ```sh
 eval "$(mcp-desync keygen)"
@@ -57,25 +69,21 @@ mcp-desync enginea
 mcp-desync engineb
 ```
 
-For the managed run, which creates its own key and starts the services:
-
-```sh
-mcp-desync run
-```
-
-From outside the checkout, pass `--repo-root` or set `MCP_DESYNC_REPO`:
+From outside the checkout:
 
 ```sh
 mcp-desync run --repo-root /path/to/mcp-desync
+# or
 MCP_DESYNC_REPO=/path/to/mcp-desync mcp-desync calibrate
 ```
 
-Default listener ports are Go `8081`, Python `8082`, and gateway `8080`; busy
-omitted defaults fall back and report the selected port. Explicit port flags
-are unchanged. Color is automatic in a terminal, disabled when piped or when
-`NO_COLOR` is set, and can be forced off with `--plain`.
+Default ports: Go `8081`, Python `8082`, gateway `8080`. If a default is
+busy, `mcp-desync` picks an available port automatically and reports which
+one it used; explicit `--go-port`/`--python-port`/`--gateway-port` flags
+always take precedence.
 
-Example output:
+Color is automatic on a terminal, off when piped or when `NO_COLOR` is set,
+and can be forced off with `--plain`.
 
 ```text
 Tier: security
@@ -90,43 +98,45 @@ Summary: enginea: go-current vs python-current (authorization)
 | --- | --- |
 | Go toolchain | `go1.27.5` |
 | Go MCP SDK (reference target) | `v1.8.0` |
-| Go MCP SDK (calibration) | `v1.3.0` vulnerable, `v1.3.1` patched |
+| Go MCP SDK (calibration) | `v1.3.0` vulnerable / `v1.3.1` patched |
 | Python | `3.14.11` |
 | Python MCP SDK | `2.4.1` |
 | Lipgloss | `v2.1.1` |
 
-## Scope and deliberate deferrals
+## Scope
 
-Not covered yet: SSE framing fuzzing; barrier-synchronized concurrent ID
-collisions in the CVE-2026-25536 bug class; duplicate raw HTTP headers beyond
-`Mcp-Name` and `Mcp-Method`; and `Content-Length`/`Transfer-Encoding` conflicts.
+Not covered: SSE framing fuzzing, barrier-synchronized concurrent ID
+collisions (CVE-2026-25536's bug class), duplicate raw HTTP headers beyond
+`Mcp-Name`/`Mcp-Method`, and Content-Length/Transfer-Encoding conflicts.
 
-The TypeScript SDK is not a target. The latest evaluation found its v2 line
-stable, but a target still needs an authenticated HTTP adapter, Ed25519 token
-verification, and a decision on how Engine B should compare a third backend.
-Engine A already compares configured targets pairwise; Node's built-in crypto
-supports Ed25519.
+TypeScript SDK: not a target. Its v2 line is stable, but adding it needs an
+authenticated HTTP adapter, Ed25519 token verification (Node's built-in
+`crypto` supports this), and a decision on how Engine B compares a third
+backend — Engine A already compares targets pairwise and would extend more
+directly.
 
-## Ethics / scope boundary
+## Ethics
 
-`run` uses only the self-hosted reference servers and gateway included here.
-Standalone URL options are for controlled test setups; do not use them against
-third-party or production MCP servers.
+`run` and the manual flow use only the reference servers and gateway
+included in this repo. The target/gateway URL flags exist for test setups
+you control — never point them at a third-party or production MCP server.
 
 ## Architecture
 
-- `oracle` — normalizes observations and classifies disagreements.
-- `genjsonrpc` — generates Engine A request mutations.
-- `enginea` (`internal/engineA`) — probes the Go and Python targets and compares results.
-- `engineb` (`internal/engineB`) — exercises mirrored-header behavior through the gateway.
-- `gateway` — reference MCP gateway and header enforcement.
-- `idp` — issues and verifies shared Ed25519 tokens.
-- `minimizer` — reduces reproducing requests.
-- `sarif` — writes CI-compatible SARIF reports.
-- `style` — shared terminal styles and output components.
-- `repoloc` — locates the repository checkout.
+| Package | Role |
+| --- | --- |
+| `oracle` | Normalizes observations, classifies disagreements |
+| `genjsonrpc` | Generates Engine A request mutations |
+| `enginea` | Probes the Go and Python targets, compares results |
+| `engineb` | Exercises mirrored-header behavior through the gateway |
+| `gateway` | Reference MCP gateway, header enforcement |
+| `idp` | Issues and verifies shared Ed25519 tokens |
+| `minimizer` | Reduces a finding to its smallest reproducer |
+| `sarif` | Writes CI-compatible SARIF reports |
+| `style` | Terminal output (banner, tables, color) |
+| `repoloc` | Locates the repo checkout when installed to PATH |
 
-## CI / SARIF
+## CI
 
-Engine A and Engine B accept `--sarif <name>` for reports under `reports/`.
-The managed `run` command writes both engine reports automatically.
+Both engines accept `--sarif <name>`; `run` writes both reports to
+`reports/` automatically.

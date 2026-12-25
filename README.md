@@ -14,7 +14,6 @@ executes. When those two encodings are built, parsed, or normalized
 differently, the gateway's decision and the backend's execution can
 diverge. mcp-desync exists to find and prove cases where they do.
 
-<!-- SCREENSHOT: terminal showing the banner + mcp-desync run output -->
 ![mcp-desync banner and run output](docs/images/banner-run.png)
 
 ## How it works
@@ -62,10 +61,6 @@ the reference gateway, and the gateway's authorization decision is
 compared against what the backend behind it actually executes.
 
 ## Calibration
-
-<!-- SCREENSHOT: mcp-desync calibrate output showing CVE-2026-27896
-     PASS and the seeded-bug detection rate -->
-![mcp-desync calibrate output](docs/images/calibrate-output.png)
 
 Before either engine runs, `calibrate` builds the Go reference SDK at a
 version known to contain CVE-2026-27896 and confirms the harness

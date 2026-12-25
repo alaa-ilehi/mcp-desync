@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,7 +37,13 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 
 	goTargetDir := filepath.Join(repoRoot, "targets", "go-current")
 	pythonTargetDir := filepath.Join(repoRoot, "targets", "python-current")
-	pythonPath := filepath.Join(pythonTargetDir, ".venv", "bin", "python")
+	goBinaryName := "go-current"
+	pythonVenvScripts, pythonExecutable := "bin", "python"
+	if runtime.GOOS == "windows" {
+		goBinaryName += ".exe"
+		pythonVenvScripts, pythonExecutable = "Scripts", "python.exe"
+	}
+	pythonPath := filepath.Join(pythonTargetDir, ".venv", pythonVenvScripts, pythonExecutable)
 	if _, err := os.Stat(pythonPath); err != nil {
 		t.Skipf("Python reference target is unavailable (%v); run uv sync in targets/python-current", err)
 	}
@@ -45,7 +52,7 @@ func TestEngineAAgainstRealTargets(t *testing.T) {
 	publicKey := provider.EncodedPublicKey()
 	env := withEnv(os.Environ(), "MCP_IDP_PUBLIC_KEY="+publicKey)
 
-	goBinary := filepath.Join(t.TempDir(), "go-current")
+	goBinary := filepath.Join(t.TempDir(), goBinaryName)
 	build := exec.Command("go", "build", "-o", goBinary, ".")
 	build.Dir = goTargetDir
 	build.Env = env

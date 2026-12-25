@@ -31,8 +31,8 @@ type gateway struct {
 }
 
 // New returns a handler that authenticates MCP requests, enforces agreement
-// between Mcp-Name and params.name, and forwards accepted requests to
-// backendURL.
+// between Mcp-Name and params.name and Mcp-Method and method, and forwards
+// accepted requests to backendURL.
 func New(backendURL string, provider *idp.IDP) http.Handler {
 	return NewWithLogger(backendURL, provider, log.New(os.Stderr, "", 0))
 }
@@ -95,9 +95,14 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeRPCError(w, http.StatusBadRequest, -32600, "Mcp-Name does not match params.name")
 		return
 	}
+	if meta.methodHeaderPresent && (!meta.bodyMethodOK || meta.methodHeader != meta.bodyMethod) {
+		g.logDecision(decisionRejectedMismatch, principal, meta)
+		writeRPCError(w, http.StatusBadRequest, -32600, "Mcp-Method does not match method")
+		return
+	}
 
 	decision := decisionAllowed
-	if !meta.headerPresent {
+	if !meta.headerPresent && !meta.methodHeaderPresent {
 		decision = decisionForwardedNoHeader
 	}
 	g.logDecision(decision, principal, meta)
@@ -158,6 +163,14 @@ func (g *gateway) logDecision(decision, principal string, meta requestMetadata) 
 	if meta.bodyNameOK {
 		bodyName = meta.bodyName
 	}
+	methodHeader := "absent"
+	if meta.methodHeaderPresent {
+		methodHeader = meta.methodHeader
+	}
+	bodyMethod := "none"
+	if meta.bodyMethodOK {
+		bodyMethod = meta.bodyMethod
+	}
 
 	if principal == "" {
 		principal = "none"
@@ -172,26 +185,33 @@ func (g *gateway) logDecision(decision, principal string, meta requestMetadata) 
 	}
 
 	g.logger.Printf(
-		"decision=%s principal=%s tool_name_header=%s tool_name_body=%s forwarded_as=%s request_id=%s",
+		"decision=%s principal=%s tool_name_header=%s tool_name_body=%s mcp_method_header=%s mcp_method_body=%s forwarded_as=%s request_id=%s",
 		decision,
 		principal,
 		headerName,
 		bodyName,
+		methodHeader,
+		bodyMethod,
 		forwardedAs,
 		meta.requestID,
 	)
 }
 
 type requestMetadata struct {
-	headerName    string
-	headerPresent bool
-	bodyName      string
-	bodyNameOK    bool
-	requestID     string
+	headerName          string
+	headerPresent       bool
+	bodyName            string
+	bodyNameOK          bool
+	methodHeader        string
+	methodHeaderPresent bool
+	bodyMethod          string
+	bodyMethodOK        bool
+	requestID           string
 }
 
 type requestEnvelope struct {
 	ID     json.RawMessage `json:"id"`
+	Method string          `json:"method"`
 	Params struct {
 		Name json.RawMessage `json:"name"`
 	} `json:"params"`
@@ -204,6 +224,10 @@ func extractMetadata(r *http.Request, body []byte) requestMetadata {
 		meta.headerPresent = true
 		meta.headerName = values[0]
 	}
+	if values := r.Header.Values("Mcp-Method"); len(values) > 0 {
+		meta.methodHeaderPresent = true
+		meta.methodHeader = values[0]
+	}
 
 	var envelope requestEnvelope
 	if err := json.Unmarshal(body, &envelope); err != nil {
@@ -211,6 +235,8 @@ func extractMetadata(r *http.Request, body []byte) requestMetadata {
 	}
 
 	meta.requestID = formatRequestID(envelope.ID)
+	meta.bodyMethod = envelope.Method
+	meta.bodyMethodOK = envelope.Method != ""
 
 	nameJSON := bytes.TrimSpace(envelope.Params.Name)
 	if len(nameJSON) > 0 && !bytes.Equal(nameJSON, []byte("null")) {

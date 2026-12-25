@@ -71,11 +71,15 @@ func newHandler(provider *idp.IDP, port int) http.Handler {
 	return mux
 }
 
-// requireOrigin implements DNS rebinding protection (CVE-2026-34742) for this
-// loopback test target. The pinned go-sdk checks Host for localhost servers but
-// does not validate Origin unless CrossOriginProtection is explicitly enabled,
-// so validate Origin here before IDP authentication. Only the loopback origins
-// for the port this target serves on are trusted.
+// requireOrigin adds a target-specific Origin allowlist before IDP authentication.
+// In v1.8.0, mcp/streamable.go's (*StreamableHTTPHandler).ServeHTTP validates
+// Host on localhost unless StreamableHTTPOptions.DisableLocalhostProtection is
+// set; it does not validate Origin. StreamableHTTPOptions.CrossOriginProtection
+// is nil by default and, when enabled, follows the standard cross-origin policy
+// (which allows safe methods). This target instead checks every request with an
+// Origin against its exact loopback origins. The SDK's Host protection for
+// CVE-2026-34742 has been enabled by default since v1.4.0 and is already active
+// in our v1.8.0 dependency.
 func requireOrigin(next http.Handler, port int) http.Handler {
 	allowed := map[string]struct{}{
 		fmt.Sprintf("http://127.0.0.1:%d", port):  {},

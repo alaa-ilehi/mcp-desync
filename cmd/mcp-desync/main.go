@@ -16,9 +16,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 
+	"charm.land/lipgloss/v2"
 	seededbugs "github.com/alaa-ilehi/mcp-desync/calibration/seeded-bugs"
 	enginea "github.com/alaa-ilehi/mcp-desync/internal/engineA"
 	engineb "github.com/alaa-ilehi/mcp-desync/internal/engineB"
@@ -26,6 +28,8 @@ import (
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
 	"github.com/alaa-ilehi/mcp-desync/internal/repoloc"
 	"github.com/alaa-ilehi/mcp-desync/internal/sarif"
+	"github.com/alaa-ilehi/mcp-desync/internal/style"
+	"github.com/charmbracelet/colorprofile"
 )
 
 const (
@@ -55,37 +59,42 @@ Commands:
              fixture (requires the repo checkout).
   gateway    Run the reference gateway (used by "run"; requires MCP_IDP_PUBLIC_KEY).
   enginea    Run Engine A body-only JSON-RPC mutations against live targets.
-  engineb    Run Engine B Mcp-Name header/body mismatch cases through the gateway.
+  engineb    Run Engine B Mcp-Name and Mcp-Method cases through the gateway.
 
-Global (run/calibrate/enginea/engineb): --repo-root PATH (or set MCP_DESYNC_REPO).
+Global option: --plain (disable styling; accepted before or after any command).
+Repo-backed commands accept --repo-root PATH (or MCP_DESYNC_REPO).
 Run "<command> -h" for flags.
 `
 
 func main() {
-	if len(os.Args) < 2 {
+	args, err := parseGlobalFlags(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "mcp-desync: %v\n\n%s", err, usageText)
+		os.Exit(2)
+	}
+	if len(args) == 0 {
 		fmt.Fprint(os.Stderr, usageText)
 		os.Exit(2)
 	}
 
-	var err error
-	switch os.Args[1] {
+	switch args[0] {
 	case "keygen":
-		err = runKeygen(os.Stdout, os.Args[2:])
+		err = runKeygen(os.Stdout, args[1:])
 	case "run":
-		err = runAll(os.Args[2:])
+		err = runAll(args[1:])
 	case "calibrate":
-		err = runCalibrate(os.Args[2:])
+		err = runCalibrate(args[1:])
 	case "gateway":
-		err = runGateway(os.Args[2:])
+		err = runGateway(args[1:])
 	case "enginea":
-		err = runEngineA(os.Args[2:])
+		err = runEngineA(args[1:])
 	case "engineb":
-		err = runEngineB(os.Args[2:])
+		err = runEngineB(args[1:])
 	case "help", "-h", "--help":
 		fmt.Fprint(os.Stdout, usageText)
 		return
 	default:
-		fmt.Fprintf(os.Stderr, "mcp-desync: unknown command %q\n\n%s", os.Args[1], usageText)
+		fmt.Fprintf(os.Stderr, "mcp-desync: unknown command %q\n\n%s", args[0], usageText)
 		os.Exit(2)
 	}
 
@@ -93,6 +102,36 @@ func main() {
 		fmt.Fprintf(os.Stderr, "mcp-desync: %v\n", err)
 		os.Exit(1)
 	}
+}
+
+func parseGlobalFlags(args []string) ([]string, error) {
+	remaining := make([]string, 0, len(args))
+	parseFlags := true
+	plain := false
+	for _, arg := range args {
+		if parseFlags && arg == "--" {
+			parseFlags = false
+			remaining = append(remaining, arg)
+			continue
+		}
+		if parseFlags && arg == "--plain" {
+			plain = true
+			continue
+		}
+		if parseFlags && strings.HasPrefix(arg, "--plain=") {
+			value, err := strconv.ParseBool(strings.TrimPrefix(arg, "--plain="))
+			if err != nil {
+				return nil, fmt.Errorf("invalid --plain value %q", strings.TrimPrefix(arg, "--plain="))
+			}
+			plain = value
+			continue
+		}
+		remaining = append(remaining, arg)
+	}
+	if plain {
+		lipgloss.Writer.Profile = colorprofile.NoTTY
+	}
+	return remaining, nil
 }
 
 // runKeygen prints a shared throwaway key pair. Engine A signs tokens with the
@@ -227,26 +266,25 @@ func runCalibrate(args []string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	fmt.Fprintln(os.Stdout, "== Calibration (synthetic seeded bugs) ==")
+	fmt.Fprintln(os.Stdout, style.Title("mcp-desync · calibrate"))
 	calResults := seededbugs.Evaluate()
-	fmt.Print(seededbugs.RenderTable(calResults))
 	calCaught, calTotal := 0, len(calResults)
 	for _, r := range calResults {
 		if r.Caught {
 			calCaught++
 		}
 	}
-	fmt.Fprintf(os.Stdout, "calibration: %d/%d seeded bugs detected\n\n", calCaught, calTotal)
+	fmt.Fprintf(os.Stdout, "Seeded bugs detected: %d/%d\n", calCaught, calTotal)
 
-	fmt.Fprintln(os.Stdout, "== Calibration (CVE-2026-27896 fixture) ==")
 	cveDir := filepath.Join(root, "calibration", "go-cve-2026-27896")
 	if err := runCmd(ctx, cveDir, withEnv(os.Environ(), "GOWORK=off"), "go", "test", "-count=1", "."); err != nil {
+		fmt.Fprintln(os.Stdout, style.StatusLine(false, "CVE-2026-27896 fixture failed"))
 		if ctx.Err() != nil {
 			return nil
 		}
 		return fmt.Errorf("CVE calibration: %w", err)
 	}
-	fmt.Fprintf(os.Stdout, "\ncalibration: %d/%d seeded bugs detected; CVE-2026-27896 fixture: ok\n", calCaught, calTotal)
+	fmt.Fprintln(os.Stdout, style.StatusLine(true, "CVE-2026-27896 fixture passed"))
 	return nil
 }
 

@@ -66,8 +66,8 @@ type artifactLocation struct {
 	URI string `json:"uri"`
 }
 
-// ToSARIF renders findings as a minimal SARIF 2.1.0 document. Findings at
-// TierSyntactic and TierNone are omitted (no SARIF level).
+// ToSARIF renders findings as a minimal SARIF 2.1.0 document independently of console styling.
+// Findings at TierSyntactic and TierNone are omitted (no SARIF level).
 func ToSARIF(findings []Reportable) []byte {
 	results := make([]result, 0, len(findings))
 	for _, f := range findings {

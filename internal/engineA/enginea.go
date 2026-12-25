@@ -12,13 +12,13 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/alaa-ilehi/mcp-desync/internal/genjsonrpc"
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
 	"github.com/alaa-ilehi/mcp-desync/internal/minimizer"
 	"github.com/alaa-ilehi/mcp-desync/internal/oracle"
+	"github.com/alaa-ilehi/mcp-desync/internal/style"
 )
 
 const (
@@ -151,54 +151,26 @@ func (r *Runner) Probe(target string) error {
 	}
 }
 
-// Report renders a human-readable summary. Only findings above TierNone produce
-// rows; the summary still reports the total number of cases and targets.
+// Report renders findings above TierNone as a styled table.
 func Report(findings []Finding) string {
 	if len(findings) == 0 {
-		return "No cases run.\n"
+		return style.Title("mcp-desync · enginea") + "\nNo cases run.\n"
 	}
 
-	targetNames := sortedKeys(findings[0].Observations)
-	tierCounts := make(map[oracle.DisagreementTier]int, len(findings))
-	reported := 0
-	for _, finding := range findings {
-		tierCounts[finding.Tier]++
-		if finding.Tier > oracle.TierNone {
-			reported++
-		}
-	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "Cases: %d  Targets: %s\n", len(findings), strings.Join(targetNames, ", "))
-	fmt.Fprintf(&b, "Disagreements: %d/%d", reported, len(findings))
-	if reported > 0 {
-		var parts []string
-		for tier := oracle.TierSyntactic; tier <= oracle.TierExploitable; tier++ {
-			if count := tierCounts[tier]; count > 0 {
-				parts = append(parts, fmt.Sprintf("%s=%d", tier, count))
-			}
-		}
-		fmt.Fprintf(&b, " (%s)", strings.Join(parts, ", "))
-	}
-	b.WriteString("\n\n")
-
-	if reported == 0 {
-		b.WriteString("No disagreements across all cases.\n")
-		return b.String()
-	}
-
-	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "TIER\tLABEL\tTARGETS / REASON")
+	rows := make([][]string, 0, len(findings))
 	for _, finding := range findings {
 		if finding.Tier <= oracle.TierNone {
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\n",
-			finding.Tier, finding.TestCase.Label, strings.Join(disagreeingPairs(finding), "; "))
+		rows = append(rows, []string{
+			finding.Tier.String(),
+			finding.TestCase.Label,
+			strings.Join(sortedKeys(finding.Observations), ", "),
+			finding.Summary(),
+		})
 	}
-	_ = tw.Flush()
-
-	return b.String()
+	return style.Title("mcp-desync · enginea") + "\n" +
+		style.FindingsTable([]string{"Tier", "Label", "Targets", "Summary"}, rows) + "\n"
 }
 
 func (r *Runner) observe(baseURL string, body []byte) oracle.Observation {

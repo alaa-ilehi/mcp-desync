@@ -390,7 +390,7 @@ func TestReport(t *testing.T) {
 	}
 
 	report := Report(findings)
-	for _, want := range []string{"semantic/label", "go-current vs python-current", "execution-result", "semantic=1"} {
+	for _, want := range []string{"semantic/label", "go-current vs python-current", "execution-result", "Tier", "Targets", "Summary"} {
 		if !strings.Contains(report, want) {
 			t.Errorf("Report() does not contain %q:\n%s", want, report)
 		}
@@ -398,7 +398,7 @@ func TestReport(t *testing.T) {
 	if strings.Contains(report, "none/label") {
 		t.Errorf("Report() contains a TierNone row:\n%s", report)
 	}
-	if got := Report(nil); !strings.Contains(got, "No cases run") {
+	if got := Report(nil); !strings.Contains(got, "No cases run") || !strings.Contains(got, "mcp-desync · enginea") {
 		t.Errorf("Report(nil) = %q, want a no-cases message", got)
 	}
 }

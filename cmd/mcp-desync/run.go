@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,6 +28,7 @@ import (
 	"github.com/alaa-ilehi/mcp-desync/internal/oracle"
 	"github.com/alaa-ilehi/mcp-desync/internal/repoloc"
 	"github.com/alaa-ilehi/mcp-desync/internal/sarif"
+	"github.com/alaa-ilehi/mcp-desync/internal/style"
 )
 
 const (
@@ -86,8 +88,7 @@ func startManaged(ctx context.Context, name, dir string, env []string, bin strin
 	cmd.Env = env
 	cmd.Stdout = p.out
 	cmd.Stderr = p.out
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// We handle termination ourselves; cancel should not kill abruptly before our cleanup.
+	configureManagedProcess(cmd)
 	cmd.Cancel = func() error { return signalProcess(cmd, syscall.SIGTERM) }
 	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
@@ -95,14 +96,6 @@ func startManaged(ctx context.Context, name, dir string, env []string, bin strin
 	}
 	p.cmd = cmd
 	return p, nil
-}
-
-func signalProcess(cmd *exec.Cmd, sig syscall.Signal) error {
-	if cmd == nil || cmd.Process == nil {
-		return nil
-	}
-	// signal the process group so child subprocesses (e.g. go run's compiled binary) also stop.
-	return syscall.Kill(-cmd.Process.Pid, sig)
 }
 
 func stopManaged(p *managedProc) {
@@ -168,10 +161,14 @@ func runAll(args []string) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "Using mcp-desync repo at: %s\n", root)
+	fmt.Fprintln(os.Stdout, style.Banner("mcp-desync · run"))
 
 	pythonBin := filepath.Join(root, "targets", "python-current", ".venv", "bin", "python")
+	if runtime.GOOS == "windows" {
+		pythonBin = filepath.Join(root, "targets", "python-current", ".venv", "Scripts", "python.exe")
+	}
 	if _, err := os.Stat(pythonBin); err != nil {
-		return fmt.Errorf("python reference target venv not found at %s\n\nInstall pinned Python deps once (requires Python 3.14.11 and uv):\n  cd targets/python-current && uv sync --python 3.14.11\n\nThen rerun: go run ./cmd/mcp-desync run", pythonBin)
+		return fmt.Errorf("python reference target venv not found at %s\n\nInstall pinned Python deps once (requires Python 3.14.11 and uv):\n  cd targets/python-current\n  uv sync --python 3.14.11\n\nThen rerun: go run ./cmd/mcp-desync run", pythonBin)
 	}
 
 	provider := idp.New()
@@ -180,6 +177,16 @@ func runAll(args []string) error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	tempDir, err := os.MkdirTemp("", "mcp-desync-go-current-")
+	if err != nil {
+		return fmt.Errorf("create temporary build directory: %w", err)
+	}
+	defer func() {
+		if err := os.RemoveAll(tempDir); err != nil {
+			fmt.Fprintf(os.Stderr, "remove temporary build directory %s: %v\n", tempDir, err)
+		}
+	}()
 
 	var procs []*managedProc
 	cleanup := func() {
@@ -194,7 +201,16 @@ func runAll(args []string) error {
 	pythonURL := "http://127.0.0.1:" + *pythonPort
 	gatewayURL := "http://127.0.0.1:" + *gatewayPort
 
-	goProc, err := startManaged(ctx, "go-current", filepath.Join(root, "targets", "go-current"), withEnv(baseEnv, "GOWORK=off"), "go", "run", ".", "-port", *goPort)
+	goDir := filepath.Join(root, "targets", "go-current")
+	goBinary := filepath.Join(tempDir, "go-current")
+	if runtime.GOOS == "windows" {
+		goBinary += ".exe"
+	}
+	if err := runCmd(ctx, goDir, withEnv(baseEnv, "GOWORK=off"), "go", "build", "-o", goBinary, "."); err != nil {
+		return fmt.Errorf("build go-current: %w", err)
+	}
+
+	goProc, err := startManaged(ctx, "go-current", goDir, baseEnv, goBinary, "-port", *goPort)
 	if err != nil {
 		return err
 	}
@@ -233,30 +249,29 @@ func runAll(args []string) error {
 	fmt.Fprintln(os.Stderr, "all services ready")
 
 	// 1) Calibrate
-	fmt.Fprintln(os.Stdout, "== Calibration (synthetic seeded bugs) ==")
+	fmt.Fprintln(os.Stdout, style.Title("mcp-desync · calibrate"))
 	calResults := seededbugs.Evaluate()
-	fmt.Print(seededbugs.RenderTable(calResults))
 	calCaught, calTotal := 0, len(calResults)
 	for _, r := range calResults {
 		if r.Caught {
 			calCaught++
 		}
 	}
-	fmt.Fprintf(os.Stdout, "calibration: %d/%d seeded bugs detected\n\n", calCaught, calTotal)
+	fmt.Fprintf(os.Stdout, "Seeded bugs detected: %d/%d\n", calCaught, calTotal)
 
-	fmt.Fprintln(os.Stdout, "== Calibration (CVE-2026-27896 fixture) ==")
 	cveDir := filepath.Join(root, "calibration", "go-cve-2026-27896")
 	if err := runCmd(ctx, cveDir, withEnv(baseEnv, "GOWORK=off"), "go", "test", "-count=1", "."); err != nil {
+		fmt.Fprintln(os.Stdout, style.StatusLine(false, "CVE-2026-27896 fixture failed"))
+		fmt.Fprintln(os.Stderr, style.StatusLine(false, "calibrate"))
 		if ctx.Err() != nil {
-			fmt.Fprintln(os.Stderr, "interrupted")
 			return nil
 		}
 		return fmt.Errorf("CVE calibration: %w", err)
 	}
-	fmt.Fprintln(os.Stdout)
+	fmt.Fprintln(os.Stdout, style.StatusLine(true, "CVE-2026-27896 fixture passed"))
+	fmt.Fprintln(os.Stderr, style.StatusLine(true, "calibrate"))
 
 	// 2) Engine A
-	fmt.Fprintln(os.Stdout, "== Engine A ==")
 	engineAFindings := runner.RunAll(genjsonrpc.GenerateAll())
 	fmt.Print(enginea.Report(engineAFindings))
 	engineAReportables := make([]sarif.Reportable, len(engineAFindings))
@@ -266,10 +281,9 @@ func runAll(args []string) error {
 	if err := writeSARIF("enginea.sarif", engineAReportables); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stdout)
+	fmt.Fprintln(os.Stderr, style.StatusLine(true, "enginea"))
 
 	// 3) Engine B
-	fmt.Fprintln(os.Stdout, "== Engine B ==")
 	engineBRunner := &engineb.Runner{GatewayURL: gatewayURL, BackendURL: goURL, IDP: provider}
 	engineBFindings := engineBRunner.RunAll(engineb.Generate())
 	fmt.Print(engineb.Report(engineBFindings))
@@ -280,11 +294,11 @@ func runAll(args []string) error {
 	if err := writeSARIF("engineb.sarif", engineBReportables); err != nil {
 		return err
 	}
-	fmt.Fprintln(os.Stdout)
+	fmt.Fprintln(os.Stderr, style.StatusLine(true, "engineb"))
 
 	// Summary
-	fmt.Fprintln(os.Stdout, "== Summary ==")
-	fmt.Fprintf(os.Stdout, "calibration: %d/%d seeded bugs detected\n", calCaught, calTotal)
+	fmt.Fprintln(os.Stdout)
+	fmt.Fprintln(os.Stdout, "Summary")
 	printTierSummary(os.Stdout, "enginea", engineAReportables)
 	printTierSummary(os.Stdout, "engineb", engineBReportables)
 	fmt.Fprintln(os.Stdout, "reports: reports/enginea.sarif, reports/engineb.sarif")
@@ -365,7 +379,7 @@ func runCmd(ctx context.Context, dir string, env []string, name string, args ...
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = env
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }

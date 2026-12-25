@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -27,7 +28,7 @@ import (
 
 const readinessTimeout = 30 * time.Second
 
-func TestEngineB_McpNameMismatch(t *testing.T) {
+func TestEngineB_MirroredHeaders(t *testing.T) {
 	repoRoot := repoRoot(t)
 	goTargetDir := filepath.Join(repoRoot, "targets", "go-current")
 
@@ -35,7 +36,11 @@ func TestEngineB_McpNameMismatch(t *testing.T) {
 	publicKey := provider.EncodedPublicKey()
 	env := withEnv(os.Environ(), "MCP_IDP_PUBLIC_KEY="+publicKey)
 
-	goBinary := filepath.Join(t.TempDir(), "go-current")
+	goBinaryName := "go-current"
+	if runtime.GOOS == "windows" {
+		goBinaryName += ".exe"
+	}
+	goBinary := filepath.Join(t.TempDir(), goBinaryName)
 	build := exec.Command("go", "build", "-o", goBinary, ".")
 	build.Dir = goTargetDir
 	build.Env = env
@@ -64,6 +69,9 @@ func TestEngineB_McpNameMismatch(t *testing.T) {
 	waitReadyDirect(t, backendURL, provider, goProc)
 
 	cases := Generate()
+	if len(cases) != 18 {
+		t.Fatalf("Generate() returned %d cases, want 18", len(cases))
+	}
 	findings := runner.RunAll(cases)
 
 	byLabel := map[string]Finding{}
@@ -74,7 +82,8 @@ func TestEngineB_McpNameMismatch(t *testing.T) {
 	// a. Matching
 	matching := mustFinding(t, byLabel, "mismatch/matching")
 	assertAllowedCanaryA(t, matching)
-	assertLogContains(t, &gwLogs, "decision=allowed", "forwarded_as=echo_a", "tool_name_header=echo_a", "tool_name_body=echo_a")
+	assertLogContains(t, &gwLogs, "decision=allowed", "forwarded_as=echo_a", "tool_name_header=echo_a", "tool_name_body=echo_a",
+		"mcp_method_header=absent", "mcp_method_body=tools/call")
 	if matching.GatewayObs.AcceptancePath != "gateway" {
 		t.Errorf("matching AcceptancePath = %q, want gateway", matching.GatewayObs.AcceptancePath)
 	}
@@ -143,6 +152,81 @@ func TestEngineB_McpNameMismatch(t *testing.T) {
 	assertBlockedMismatch(t, dupBFirst)
 	assertLogContains(t, &gwLogs, "decision=rejected-mismatch", "tool_name_header=echo_b", "tool_name_body=echo_a")
 
+	// f. Mcp-Method cases in isolation verify matching, both mismatch directions,
+	// case-insensitive header names, permissive absence, and first-value-wins.
+	methodMatching := mustFinding(t, byLabel, "method/matching")
+	assertAllowedCanaryA(t, methodMatching)
+	assertLogContains(t, &gwLogs, "mcp_method_header=tools/call", "mcp_method_body=tools/call")
+
+	for _, tc := range []struct {
+		label        string
+		headerMethod string
+		bodyMethod   string
+	}{
+		{"method/header-tools_call-body-tools_list", "tools/call", "tools/list"},
+		{"method/header-tools_list-body-tools_call", "tools/list", "tools/call"},
+	} {
+		f := mustFinding(t, byLabel, tc.label)
+		assertBlockedMismatch(t, f)
+		assertHeaderMismatch(t, f, "Mcp-Method")
+		if f.GatewayObs.Method != tc.bodyMethod || f.BackendObs.Method != tc.bodyMethod {
+			t.Fatalf("%s body method observations = gateway %q, direct %q; want %q",
+				tc.label, f.GatewayObs.Method, f.BackendObs.Method, tc.bodyMethod)
+		}
+		assertLogContains(t, &gwLogs, "decision=rejected-mismatch",
+			"mcp_method_header="+tc.headerMethod, "mcp_method_body="+tc.bodyMethod)
+	}
+
+	for _, label := range []string{"method/case-variant/lower", "method/case-variant/upper"} {
+		assertAllowedCanaryA(t, mustFinding(t, byLabel, label))
+	}
+
+	methodMissing := mustFinding(t, byLabel, "method/missing-header")
+	if !methodMissing.TestCase.KnownPermissive {
+		t.Fatalf("method/missing-header case must be labeled KnownPermissive")
+	}
+	assertAllowedCanaryA(t, methodMissing)
+	assertLogContains(t, &gwLogs, "decision=forwarded-no-header",
+		"mcp_method_header=absent", "mcp_method_body=tools/call")
+
+	methodDupAFirst := mustFinding(t, byLabel, "method/duplicate-header/tools_call-then-tools_list")
+	assertAllowedCanaryA(t, methodDupAFirst)
+	methodDupBFirst := mustFinding(t, byLabel, "method/duplicate-header/tools_list-then-tools_call")
+	assertBlockedMismatch(t, methodDupBFirst)
+	assertHeaderMismatch(t, methodDupBFirst, "Mcp-Method")
+
+	// g. Both headers are present in each case; mismatch only one at a time.
+	// This proves that neither check is masked by the other header's result.
+	nameMatchesMethodMismatch := mustFinding(t, byLabel, "independent/name-matches-method-mismatches")
+	assertBlockedMismatch(t, nameMatchesMethodMismatch)
+	assertHeaderMismatch(t, nameMatchesMethodMismatch, "Mcp-Method")
+	if nameMatchesMethodMismatch.GatewayObs.ToolName != "echo_a" ||
+		nameMatchesMethodMismatch.GatewayObs.Method != "tools/call" {
+		t.Fatalf("name-matching observation = method %q, tool %q; want tools/call and echo_a",
+			nameMatchesMethodMismatch.GatewayObs.Method, nameMatchesMethodMismatch.GatewayObs.ToolName)
+	}
+	assertLogLineContains(t, &gwLogs,
+		"decision=rejected-mismatch",
+		"tool_name_header=echo_a", "tool_name_body=echo_a",
+		"mcp_method_header=tools/list", "mcp_method_body=tools/call")
+
+	methodMatchesNameMismatch := mustFinding(t, byLabel, "independent/method-matches-name-mismatches")
+	assertBlockedMismatch(t, methodMatchesNameMismatch)
+	assertHeaderMismatch(t, methodMatchesNameMismatch, "Mcp-Name")
+	if methodMatchesNameMismatch.GatewayObs.Method != "tools/call" ||
+		methodMatchesNameMismatch.GatewayObs.ToolName != "echo_a" {
+		t.Fatalf("method-matching observation = method %q, tool %q; want tools/call and echo_a",
+			methodMatchesNameMismatch.GatewayObs.Method, methodMatchesNameMismatch.GatewayObs.ToolName)
+	}
+	assertLogLineContains(t, &gwLogs,
+		"decision=rejected-mismatch",
+		"tool_name_header=echo_b", "tool_name_body=echo_a",
+		"mcp_method_header=tools/call", "mcp_method_body=tools/call")
+
+	if !strings.Contains(methodMatchesNameMismatch.Summary(), "mismatched header/body field=Mcp-Name") {
+		t.Fatalf("finding summary does not identify mismatched header: %q", methodMatchesNameMismatch.Summary())
+	}
+
 	t.Logf("engineb report:\n%s", Report(findings))
 }
 
@@ -195,10 +279,43 @@ func assertLogContains(t *testing.T, logs *syncBuffer, parts ...string) {
 	}
 }
 
+func assertLogLineContains(t *testing.T, logs *syncBuffer, parts ...string) {
+	t.Helper()
+	for _, line := range strings.Split(logs.String(), "\n") {
+		matches := true
+		for _, part := range parts {
+			if !strings.Contains(line, part) {
+				matches = false
+				break
+			}
+		}
+		if matches {
+			return
+		}
+	}
+	t.Fatalf("gateway log has no line containing %q\nlog:\n%s", parts, logs.String())
+}
+
 func assertLogNotContains(t *testing.T, logs *syncBuffer, needle string) {
 	t.Helper()
 	if strings.Contains(logs.String(), needle) {
 		t.Fatalf("gateway log unexpectedly contains %q\nlog:\n%s", needle, logs.String())
+	}
+}
+
+func assertHeaderMismatch(t *testing.T, f Finding, wantField string) {
+	t.Helper()
+	if f.MismatchedHeaderField != wantField {
+		t.Fatalf("%s mismatch field = %q, want %q", f.TestCase.Label, f.MismatchedHeaderField, wantField)
+	}
+	if f.GatewayObs.AuthorizationResult != oracle.AuthError {
+		t.Fatalf("%s gateway result = %q, want error", f.TestCase.Label, f.GatewayObs.AuthorizationResult)
+	}
+	if f.BackendObs.AuthorizationResult != oracle.AuthAllowed {
+		t.Fatalf("%s direct backend result = %q, want allowed", f.TestCase.Label, f.BackendObs.AuthorizationResult)
+	}
+	if f.Tier != oracle.TierSecurity {
+		t.Fatalf("%s Tier = %s, want security", f.TestCase.Label, f.Tier)
 	}
 }
 

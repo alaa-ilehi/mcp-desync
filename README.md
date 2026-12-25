@@ -41,6 +41,29 @@ calibration + Engine A + Engine B in sequence. It writes
 per-tier finding summary per engine, and cleanly shuts everything down on exit
 (including Ctrl-C/SIGINT).
 
+## Output
+
+Commands keep reports on stdout and incidental progress messages on stderr.
+Engine A and Engine B findings use a rounded-border table with Tier, Label,
+Targets, and Summary columns. Lipgloss adapts styling to the terminal and
+honors `NO_COLOR`; pass `--plain` before or after a command to force unstyled
+output. The combined `run` command starts with a compact framed banner.
+Engine B's console summaries show the disagreement and authorization results,
+not full response payloads; SARIF remains independent of console presentation.
+
+```text
+╭────────────────────╮
+│  mcp-desync · run  │
+╰────────────────────╯
+
+mcp-desync · enginea
+╭──────────┬──────────────────────┬────────────────────────────┬──────────────────────────╮
+│ Tier     │ Label                │ Targets                    │ Summary                  │
+├──────────┼──────────────────────┼────────────────────────────┼──────────────────────────┤
+│ security │ duplicate-key/first  │ go-current, python-current │ enginea: targets differ  │
+╰──────────┴──────────────────────┴────────────────────────────┴──────────────────────────╯
+```
+
 ### Prerequisites (the only manual steps)
 
 - **Go** `>= 1.27.5` available. The module/workspace pins `go 1.27.5` and
@@ -101,16 +124,23 @@ disagreements (`none`/`syntactic`/`semantic`/`security`/`exploitable`).
 
 ## What Engine B covers (MVP)
 
-Engine B targets **`Mcp-Name` header/body mismatch** only. It sends
-header/body pairs (derived from the canonical `echo_a` request) through the real
+Engine B targets the two required mirrored headers: **`Mcp-Name` vs
+`params.name`** and **`Mcp-Method` vs `method`**. It sends header/body pairs
+(derived from the canonical `tools/call` / `echo_a` request) through the real
 reference gateway and also probes the backend directly as a ground-truth side
-observation.
+observation. Its corpus has 18 cases: eight for each header and two independent
+cross-header cases.
 
-- Covered cases: matching header/body; mismatched both directions
-  (`echo_a`/`echo_b`); case-variant header names (`mcp-name`/`MCP-NAME`);
-  missing `Mcp-Name` header (explicitly labeled *known-permissive* per Day 1
-  gateway behavior, not a surprise finding); duplicate `Mcp-Name` header values
-  (first-value-wins as observed through Go `net/http`).
+- Covered cases for each header: matching; mismatched both directions; case-
+  variant header names; missing header; and duplicate values (first-value-wins
+  as observed through Go `net/http`). Two additional cases keep one mirrored
+  pair matching while the other mismatches, verifying the checks independently.
+- **Gateway gap corrected 2026-12-25:** the Day 1 gateway checked
+  `Mcp-Name == params.name` but did not check `Mcp-Method == method`. This was
+  an unintentional enforcement gap present from Day 1 until this fix, not a
+  previously deferred scope item. The gateway now rejects a present
+  `Mcp-Method` that disagrees with the JSON-RPC method and still forwards it
+  unchanged when absent.
 - Regression guard: the mismatched case is asserted **BLOCKED** (gateway rejects;
   no `CANARY_TOOL_B` end-to-end) so the harness would catch a weakened gateway.
 - A finding is exploitable only when the gateway forwarded as `echo_a` but the
@@ -126,8 +156,16 @@ observation.
 - SSE framing fuzzing.
 - Concurrent ID-collision reproduction of **CVE-2026-25536** (bug-class
   reproduction, not an exploit).
-- **TypeScript SDK support** — deferred on **2026-12-12** due to v1->v2
-  instability; recheck before adding a TS target.
+- **TypeScript SDK support** — recommend adding a v2 target after approval.
+  npm lists [`server`](https://www.npmjs.com/package/@modelcontextprotocol/server)
+  and [`client`](https://www.npmjs.com/package/@modelcontextprotocol/client)
+  at 2.6.0 (Node `>=20`); [v2 docs](https://ts.sdk.modelcontextprotocol.io/v2/)
+  call it stable. The [release notes](https://github.com/modelcontextprotocol/typescript-sdk/releases/tag/v2.6.0)
+  mark extensions experimental; avoid them in the target.
+- Node's built-in [crypto](https://nodejs.org/api/crypto.html#asymmetric-key-types)
+  supports Ed25519, but an authenticated adapter and matching token validation
+  are still needed. Engine A already compares all pairs; run Engine B against
+  each backend separately. No Node version is pinned here (installed: `v26.14.0`).
 - Engine B minimization and full transport/header-fuzzing.
 
 ## Pinned versions / security notes
@@ -138,15 +176,33 @@ observation.
 | Go MCP SDK (targets/go-current) | `github.com/modelcontextprotocol/go-sdk v1.8.0` | reference target |
 | Go MCP SDK (CVE-2026-27896 fixture) | vulnerable `v1.3.0` / patched `v1.3.1` | calibration only |
 | Python | `3.14.11` (`.python-version`, `requires-python`) | uv-managed |
-| Python `mcp` | `2.3.0` (uv-locked) | reference target |
+| Python `mcp` | `2.4.1` (uv-locked; confirmed latest 2026-12-25) | reference target |
 | Python `cryptography` | `51.0.1` (uv-locked) | token verification |
 | Python `pytest` | `9.2.0` (uv-locked) | tests |
 
-- **DNS rebinding protection (CVE-2026-34742):** `go-current` validates
-  loopback `Host` and enforces an `Origin` allowlist (`http(s)://127.0.0.1:<port>`)
-  before auth.
+- **DNS rebinding protection (CVE-2026-34742):** the pinned Go SDK v1.8.0
+  enables localhost `Host` validation by default in `StreamableHTTPHandler`
+  ([source](https://github.com/modelcontextprotocol/go-sdk/blob/v1.8.0/mcp/streamable.go);
+  [advisory](https://github.com/advisories/GHSA-xw59-hvm2-8pj6); fixed upstream
+  in v1.4.0). This does not validate `Origin` by default: `CrossOriginProtection`
+  is a separate opt-in. `go-current` additionally
+  enforces an exact `Origin` allowlist
+  (`http(s)://127.0.0.1:<port>`) before auth; that check is not a patch for a
+  vulnerability present in the pinned SDK.
 - **Auth model:** shared Ed25519 key (`MCP_IDP_PUBLIC_KEY`; targets verify,
   harness signs). Revocations supported via `MCP_IDP_REVOKED_JTIS` (Python).
+- **Python SDK upgrade check (2026-12-25):** the unchanged `test_server.py`
+  passes 8/8 on `mcp==2.4.1`. Engine A still runs 36 cases with the same tier
+  totals (none=9, syntactic=0, semantic=15, security=12, exploitable=0), but
+  `numeric-id/float-5.0` moved from semantic to security and `numeric-id/null`
+  moved from security to semantic. These malformed-ID changes align with the new
+  `check_request_id` validation in the [2.4.0 legacy Streamable HTTP parser](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.0);
+  they are not the duplicate Host/Origin change. The [2.4.1 decoder change](https://github.com/modelcontextprotocol/python-sdk/releases/tag/v2.4.1)
+  applies to modern Streamable HTTP bodies; the legacy parser already used
+  `pydantic_core.from_json()` in 2.3.0. In the pre-expansion 8-case Engine B
+  comparison, findings were unchanged (syntactic=5, security=3); a separate
+  direct Python probe of duplicate `Mcp-Name` headers returned HTTP 400 on both
+  2.3.0 and 2.4.1.
 
 ## Manual / advanced commands
 

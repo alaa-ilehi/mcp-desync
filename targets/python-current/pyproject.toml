@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Pinned Python MCP SDK reference target for mcp-desync"
 requires-python = "==3.14.11"
 dependencies = [
-    "mcp==2.3.0",           # latest stable as of 2026-12-12
+    "mcp==2.4.1",           # 2.4.1 confirmed latest on 2026-12-25 (pip index versions mcp)
     "cryptography==51.0.1", # latest stable as of 2026-12-12
 ]
 

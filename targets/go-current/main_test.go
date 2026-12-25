@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 const (
@@ -290,6 +291,37 @@ func TestOriginValidation(t *testing.T) {
 				t.Errorf("handled_by = %q, want %q", got, "CANARY_TOOL_A")
 			}
 		})
+	}
+}
+
+func TestSDKDefaultOptionsDoNotValidateOrigin(t *testing.T) {
+	handler := mcp.NewStreamableHTTPHandler(
+		func(*http.Request) *mcp.Server { return newMCPServer() },
+		nil,
+	)
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+
+	body := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"origin-default-test","version":"0.0.0"}}}`
+	req, err := http.NewRequest(http.MethodPost, server.URL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("create initialize request: %v", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("Origin", "https://evil.example")
+
+	resp, responseBody := doRequest(t, &http.Client{Timeout: 5 * time.Second}, req)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, http.StatusOK, responseBody)
+	}
+
+	var rpc rpcResponse
+	if err := json.Unmarshal(responseBody, &rpc); err != nil {
+		t.Fatalf("decode initialize response: %v (body %q)", err, responseBody)
+	}
+	if rpc.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %+v", *rpc.Error)
 	}
 }
 

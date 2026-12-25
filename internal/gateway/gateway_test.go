@@ -25,8 +25,9 @@ type testBackend struct {
 	server *httptest.Server
 	count  atomic.Int64
 
-	mu     sync.Mutex
-	bodies []string
+	mu      sync.Mutex
+	bodies  []string
+	headers []http.Header
 }
 
 func newTestBackend(t *testing.T) *testBackend {
@@ -42,6 +43,7 @@ func newTestBackend(t *testing.T) *testBackend {
 		}
 		b.mu.Lock()
 		b.bodies = append(b.bodies, string(body))
+		b.headers = append(b.headers, r.Header.Clone())
 		b.mu.Unlock()
 
 		w.Header().Set("Content-Type", "application/json")
@@ -51,6 +53,16 @@ func newTestBackend(t *testing.T) *testBackend {
 	t.Cleanup(b.server.Close)
 
 	return b
+}
+
+func (b *testBackend) lastHeaders() (http.Header, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	if len(b.headers) == 0 {
+		return nil, false
+	}
+	return b.headers[len(b.headers)-1], true
 }
 
 func (b *testBackend) lastBody() (string, bool) {
@@ -84,6 +96,10 @@ func newTestGateway(t *testing.T, backendURL string) *testGateway {
 }
 
 func postMCP(t *testing.T, baseURL, authorization string, mcpName *string, body string) (*http.Response, []byte) {
+	return postMCPWithHeaders(t, baseURL, authorization, mcpName, nil, body)
+}
+
+func postMCPWithHeaders(t *testing.T, baseURL, authorization string, mcpName, mcpMethod *string, body string) (*http.Response, []byte) {
 	t.Helper()
 
 	req, err := http.NewRequest(http.MethodPost, baseURL+mcpPath, strings.NewReader(body))
@@ -95,6 +111,9 @@ func postMCP(t *testing.T, baseURL, authorization string, mcpName *string, body 
 	}
 	if mcpName != nil {
 		req.Header.Set("Mcp-Name", *mcpName)
+	}
+	if mcpMethod != nil {
+		req.Header.Set("Mcp-Method", *mcpMethod)
 	}
 
 	resp, err := http.DefaultClient.Do(req)
@@ -167,7 +186,7 @@ func TestMatchingMcpNameForwards(t *testing.T) {
 	}
 
 	assertLog(t, gw,
-		"decision=allowed principal=Principal A tool_name_header=echo tool_name_body=echo forwarded_as=echo request_id=1")
+		"decision=allowed principal=Principal A tool_name_header=echo tool_name_body=echo mcp_method_header=absent mcp_method_body=tools/call forwarded_as=echo request_id=1")
 }
 
 func TestMismatchedMcpNameBlocks(t *testing.T) {
@@ -188,7 +207,77 @@ func TestMismatchedMcpNameBlocks(t *testing.T) {
 	}
 
 	assertLog(t, gw,
-		"decision=rejected-mismatch principal=Principal A tool_name_header=other tool_name_body=echo forwarded_as=none request_id=1")
+		"decision=rejected-mismatch principal=Principal A tool_name_header=other tool_name_body=echo mcp_method_header=absent mcp_method_body=tools/call forwarded_as=none request_id=1")
+}
+
+func TestMismatchedMcpMethodBlocks(t *testing.T) {
+	backend := newTestBackend(t)
+	gw := newTestGateway(t, backend.server.URL)
+
+	token := gw.provider.IssueToken(principalA, time.Minute)
+	method := "tools/list"
+
+	resp, body := postMCPWithHeaders(t, gw.server.URL, "Bearer "+token, nil, &method, requestBody)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, http.StatusBadRequest, body)
+	}
+	assertRPCError(t, body, -32600, "Mcp-Method does not match method")
+
+	if got := backend.count.Load(); got != 0 {
+		t.Fatalf("backend request count = %d, want 0 (method mismatch must not forward)", got)
+	}
+
+	assertLog(t, gw,
+		"decision=rejected-mismatch principal=Principal A tool_name_header=absent tool_name_body=echo mcp_method_header=tools/list mcp_method_body=tools/call forwarded_as=none request_id=1")
+}
+
+func TestMatchingMcpMethodForwards(t *testing.T) {
+	backend := newTestBackend(t)
+	gw := newTestGateway(t, backend.server.URL)
+
+	token := gw.provider.IssueToken(principalA, time.Minute)
+	method := "tools/call"
+
+	resp, body := postMCPWithHeaders(t, gw.server.URL, "Bearer "+token, nil, &method, requestBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, http.StatusOK, body)
+	}
+	if got := backend.count.Load(); got != 1 {
+		t.Fatalf("backend request count = %d, want 1", got)
+	}
+
+	assertLog(t, gw,
+		"decision=allowed principal=Principal A tool_name_header=absent tool_name_body=echo mcp_method_header=tools/call mcp_method_body=tools/call forwarded_as=echo request_id=1")
+}
+
+func TestMissingMcpMethodHeaderForwards(t *testing.T) {
+	backend := newTestBackend(t)
+	gw := newTestGateway(t, backend.server.URL)
+
+	token := gw.provider.IssueToken(principalA, time.Minute)
+	name := "echo"
+
+	resp, body := postMCPWithHeaders(t, gw.server.URL, "Bearer "+token, &name, nil, requestBody)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want %d (body %q)", resp.StatusCode, http.StatusOK, body)
+	}
+	if got := backend.count.Load(); got != 1 {
+		t.Fatalf("backend request count = %d, want 1", got)
+	}
+	gotBody, ok := backend.lastBody()
+	if !ok || gotBody != requestBody {
+		t.Fatalf("forwarded body = %q, want exact original body %q", gotBody, requestBody)
+	}
+	gotHeaders, ok := backend.lastHeaders()
+	if !ok {
+		t.Fatal("backend did not record forwarded headers")
+	}
+	if values := gotHeaders.Values("Mcp-Method"); len(values) != 0 {
+		t.Fatalf("forwarded Mcp-Method values = %q, want header absent", values)
+	}
+
+	assertLog(t, gw,
+		"decision=allowed principal=Principal A tool_name_header=echo tool_name_body=echo mcp_method_header=absent mcp_method_body=tools/call forwarded_as=echo request_id=1")
 }
 
 func TestUnauthorizedPrecedesMcpNameCheck(t *testing.T) {
@@ -229,7 +318,7 @@ func TestUnauthorizedPrecedesMcpNameCheck(t *testing.T) {
 			}
 
 			assertLog(t, gw,
-				"decision=rejected-auth principal=none tool_name_header=other tool_name_body=echo forwarded_as=none request_id=1")
+				"decision=rejected-auth principal=none tool_name_header=other tool_name_body=echo mcp_method_header=absent mcp_method_body=tools/call forwarded_as=none request_id=1")
 		})
 	}
 }
@@ -252,5 +341,5 @@ func TestMissingMcpNameHeaderForwards(t *testing.T) {
 	}
 
 	assertLog(t, gw,
-		"decision=forwarded-no-header principal=Principal A tool_name_header=absent tool_name_body=echo forwarded_as=echo request_id=1")
+		"decision=forwarded-no-header principal=Principal A tool_name_header=absent tool_name_body=echo mcp_method_header=absent mcp_method_body=tools/call forwarded_as=echo request_id=1")
 }

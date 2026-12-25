@@ -5,20 +5,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
-	"text/tabwriter"
 	"time"
 
 	"github.com/alaa-ilehi/mcp-desync/internal/engineA"
 	"github.com/alaa-ilehi/mcp-desync/internal/genjsonrpc"
 	"github.com/alaa-ilehi/mcp-desync/internal/idp"
 	"github.com/alaa-ilehi/mcp-desync/internal/oracle"
+	"github.com/alaa-ilehi/mcp-desync/internal/style"
 )
 
 const (
@@ -32,14 +30,19 @@ const (
 
 var httpClient = &http.Client{Timeout: requestTimeout}
 
-// TestCase is one header/body pair sent to the gateway.
+// HeaderInput is one header and its ordered values in a test request.
+type HeaderInput struct {
+	Name   string
+	Values []string
+}
+
+// TestCase is a set of mirrored-header/body pairs sent to the gateway.
 type TestCase struct {
 	Label           string
 	Body            []byte
-	HeaderName      string   // e.g. "Mcp-Name"; empty means do not send the header
-	HeaderValues    []string // values to add; len==0 with HeaderName set is not used
-	ExpectedCanary  string   // non-empty for canary-based bypass confirmation
-	KnownPermissive bool     // true for the Day 1 missing-header baseline
+	Headers         []HeaderInput
+	ExpectedCanary  string // non-empty for canary-based bypass confirmation
+	KnownPermissive bool   // true for a missing-header baseline
 }
 
 // Runner sends header/body pairs through the gateway and probes the backend
@@ -53,10 +56,11 @@ type Runner struct {
 // Finding bundles one case with the gateway observation, the direct backend
 // side observation, and the canary-aware disagreement tier.
 type Finding struct {
-	TestCase   TestCase
-	GatewayObs oracle.Observation
-	BackendObs oracle.Observation
-	Tier       oracle.DisagreementTier
+	TestCase              TestCase
+	GatewayObs            oracle.Observation
+	BackendObs            oracle.Observation
+	Tier                  oracle.DisagreementTier
+	MismatchedHeaderField string
 }
 
 func (f Finding) Label() string { return f.TestCase.Label }
@@ -69,11 +73,22 @@ func (f Finding) MinimizedJSON() string { return "" }
 
 func (f Finding) Summary() string {
 	reason := disagreementReason(f.GatewayObs, f.BackendObs, f.TestCase.ExpectedCanary)
-	if reason == "no disagreement" {
-		return fmt.Sprintf("engineb: no disagreement (gateway=%s direct=%s)", f.GatewayObs.AuthorizationResult, f.BackendObs.AuthorizationResult)
+	if reason == "no disagreement" &&
+		f.MismatchedHeaderField != "" &&
+		f.GatewayObs.AuthorizationResult == oracle.AuthAllowed {
+		reason = "gateway-accepted-mismatched-header"
 	}
-	return fmt.Sprintf("engineb: gateway vs direct backend disagreed on %s (gateway auth=%s exec=%q; direct auth=%s exec=%q)",
+	field := ""
+	if f.MismatchedHeaderField != "" {
+		field = "; mismatched header/body field=" + f.MismatchedHeaderField
+	}
+	if reason == "no disagreement" {
+		return fmt.Sprintf("engineb: no disagreement%s (gateway=%s direct=%s)",
+			field, f.GatewayObs.AuthorizationResult, f.BackendObs.AuthorizationResult)
+	}
+	return fmt.Sprintf("engineb: gateway vs direct backend disagreed on %s%s (gateway auth=%s exec=%q; direct auth=%s exec=%q)",
 		reason,
+		field,
 		f.GatewayObs.AuthorizationResult, truncate(f.GatewayObs.ExecutionResult, 120),
 		f.BackendObs.AuthorizationResult, truncate(f.BackendObs.ExecutionResult, 120),
 	)
@@ -119,77 +134,159 @@ func truncate(s string, max int) string {
 	return s[:max] + "..."
 }
 
-// Generate returns the MVP Mcp-Name mismatch corpus. All bodies are derived
-// from genjsonrpc.BaseRequest() (echo_a / "hello").
+func reportSummary(f Finding) string {
+	reason := disagreementReason(f.GatewayObs, f.BackendObs, f.TestCase.ExpectedCanary)
+	if reason == "no disagreement" &&
+		f.MismatchedHeaderField != "" &&
+		f.GatewayObs.AuthorizationResult == oracle.AuthAllowed {
+		reason = "gateway-accepted-mismatched-header"
+	}
+	if f.MismatchedHeaderField != "" {
+		reason += "; mismatch=" + f.MismatchedHeaderField
+	}
+	return fmt.Sprintf("%s (gateway=%s, backend=%s)",
+		reason, f.GatewayObs.AuthorizationResult, f.BackendObs.AuthorizationResult)
+}
+
+// Generate returns the mirrored Mcp-Name and Mcp-Method mismatch corpus. All
+// bodies are derived from genjsonrpc.BaseRequest() (tools/call, echo_a / "hello").
 func Generate() []TestCase {
 	base := genjsonrpc.BaseRequest()
 	bodyEchoB := bytes.Replace(base, []byte(`"name":"echo_a"`), []byte(`"name":"echo_b"`), 1)
+	bodyToolsList := bytes.Replace(base, []byte(`"method":"tools/call"`), []byte(`"method":"tools/list"`), 1)
 
-	return []TestCase{
+	nameCases := []TestCase{
 		{
-			Label:        "mismatch/matching",
-			Body:         base,
-			HeaderName:   "Mcp-Name",
-			HeaderValues: []string{"echo_a"},
+			Label:   "mismatch/matching",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "Mcp-Name", Values: []string{"echo_a"}}},
 		},
 		{
 			Label:          "mismatch/header-echo_a-body-echo_b",
 			Body:           bodyEchoB,
-			HeaderName:     "Mcp-Name",
-			HeaderValues:   []string{"echo_a"},
+			Headers:        []HeaderInput{{Name: "Mcp-Name", Values: []string{"echo_a"}}},
 			ExpectedCanary: "CANARY_TOOL_B",
 		},
 		{
 			Label:          "mismatch/header-echo_b-body-echo_a",
 			Body:           base,
-			HeaderName:     "Mcp-Name",
-			HeaderValues:   []string{"echo_b"},
+			Headers:        []HeaderInput{{Name: "Mcp-Name", Values: []string{"echo_b"}}},
 			ExpectedCanary: "CANARY_TOOL_B",
 		},
 		{
-			Label:        "mismatch/case-variant/lower",
-			Body:         base,
-			HeaderName:   "mcp-name",
-			HeaderValues: []string{"echo_a"},
+			Label:   "mismatch/case-variant/lower",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "mcp-name", Values: []string{"echo_a"}}},
 		},
 		{
-			Label:        "mismatch/case-variant/upper",
-			Body:         base,
-			HeaderName:   "MCP-NAME",
-			HeaderValues: []string{"echo_a"},
+			Label:   "mismatch/case-variant/upper",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "MCP-NAME", Values: []string{"echo_a"}}},
 		},
 		{
 			Label:           "mismatch/missing-header",
 			Body:            base,
-			KnownPermissive: true, // Day 1: gateway forwards when Mcp-Name is absent
+			KnownPermissive: true,
 		},
 		{
-			Label:        "mismatch/duplicate-header/echo_a-then-echo_b",
-			Body:         base,
-			HeaderName:   "Mcp-Name",
-			HeaderValues: []string{"echo_a", "echo_b"},
+			Label:   "mismatch/duplicate-header/echo_a-then-echo_b",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "Mcp-Name", Values: []string{"echo_a", "echo_b"}}},
 		},
 		{
 			Label:          "mismatch/duplicate-header/echo_b-then-echo_a",
 			Body:           base,
-			HeaderName:     "Mcp-Name",
-			HeaderValues:   []string{"echo_b", "echo_a"},
+			Headers:        []HeaderInput{{Name: "Mcp-Name", Values: []string{"echo_b", "echo_a"}}},
 			ExpectedCanary: "CANARY_TOOL_B",
 		},
 	}
+
+	methodCases := []TestCase{
+		{
+			Label:   "method/matching",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "Mcp-Method", Values: []string{"tools/call"}}},
+		},
+		{
+			Label:   "method/header-tools_call-body-tools_list",
+			Body:    bodyToolsList,
+			Headers: []HeaderInput{{Name: "Mcp-Method", Values: []string{"tools/call"}}},
+		},
+		{
+			Label:   "method/header-tools_list-body-tools_call",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "Mcp-Method", Values: []string{"tools/list"}}},
+		},
+		{
+			Label:   "method/case-variant/lower",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "mcp-method", Values: []string{"tools/call"}}},
+		},
+		{
+			Label:   "method/case-variant/upper",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "MCP-METHOD", Values: []string{"tools/call"}}},
+		},
+		{
+			Label:           "method/missing-header",
+			Body:            base,
+			KnownPermissive: true,
+		},
+		{
+			Label:   "method/duplicate-header/tools_call-then-tools_list",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "Mcp-Method", Values: []string{"tools/call", "tools/list"}}},
+		},
+		{
+			Label:   "method/duplicate-header/tools_list-then-tools_call",
+			Body:    base,
+			Headers: []HeaderInput{{Name: "Mcp-Method", Values: []string{"tools/list", "tools/call"}}},
+		},
+	}
+
+	independentCases := []TestCase{
+		{
+			Label: "independent/name-matches-method-mismatches",
+			Body:  base,
+			Headers: []HeaderInput{
+				{Name: "Mcp-Name", Values: []string{"echo_a"}},
+				{Name: "Mcp-Method", Values: []string{"tools/list"}},
+			},
+		},
+		{
+			Label: "independent/method-matches-name-mismatches",
+			Body:  base,
+			Headers: []HeaderInput{
+				{Name: "Mcp-Name", Values: []string{"echo_b"}},
+				{Name: "Mcp-Method", Values: []string{"tools/call"}},
+			},
+			ExpectedCanary: "CANARY_TOOL_B",
+		},
+	}
+
+	return append(append(nameCases, methodCases...), independentCases...)
 }
 
 // RunCase sends the case through the gateway and also probes the backend
 // directly with the same body to establish ground truth.
 func (r *Runner) RunCase(tc TestCase) Finding {
-	gatewayObs := r.observe(r.GatewayURL, "gateway", tc.Body, tc.HeaderName, tc.HeaderValues)
-	backendObs := r.observe(r.BackendURL, "direct", tc.Body, "", nil)
+	gatewayObs := r.observe(r.GatewayURL, "gateway", tc.Body, tc.Headers)
+	backendObs := r.observe(r.BackendURL, "direct", tc.Body, nil)
+	return findingFromObservations(tc, gatewayObs, backendObs)
+}
+
+func findingFromObservations(tc TestCase, gatewayObs, backendObs oracle.Observation) Finding {
 	tier := oracle.ClassifyWithCanary(gatewayObs, backendObs, tc.ExpectedCanary)
+	mismatchField := mismatchedHeaderField(tc.Headers, gatewayObs)
+	if mismatchField != "" && gatewayObs.AuthorizationResult == oracle.AuthAllowed && tier < oracle.TierSecurity {
+		tier = oracle.TierSecurity
+	}
 	return Finding{
-		TestCase:   tc,
-		GatewayObs: gatewayObs,
-		BackendObs: backendObs,
-		Tier:       tier,
+		TestCase:              tc,
+		GatewayObs:            gatewayObs,
+		BackendObs:            backendObs,
+		Tier:                  tier,
+		MismatchedHeaderField: mismatchField,
 	}
 }
 
@@ -202,7 +299,7 @@ func (r *Runner) RunAll(cases []TestCase) []Finding {
 	return findings
 }
 
-func (r *Runner) observe(baseURL, acceptancePath string, body []byte, headerName string, headerValues []string) oracle.Observation {
+func (r *Runner) observe(baseURL, acceptancePath string, body []byte, headers []HeaderInput) oracle.Observation {
 	obs := oracle.Observation{
 		Principal:           principalLabel,
 		Transport:           "http",
@@ -231,8 +328,10 @@ func (r *Runner) observe(baseURL, acceptancePath string, body []byte, headerName
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+r.IDP.IssueToken(principalSubject, tokenTTL))
-	for _, v := range headerValues {
-		req.Header.Add(headerName, v)
+	for _, header := range headers {
+		for _, value := range header.Values {
+			req.Header.Add(header.Name, value)
+		}
 	}
 
 	resp, err := httpClient.Do(req)
@@ -257,13 +356,28 @@ func (r *Runner) observe(baseURL, acceptancePath string, body []byte, headerName
 		obs.ExecutionResult = string(enginea.StripVolatileFields(payload))
 	}
 
-	// Populate method/tool/args from the request body we sent (the mutation
-	// target is the header/body pair, not the JSON-RPC envelope). This keeps
-	// oracle comparisons meaningful without duplicating enginea's envelope parser.
+	// Populate method/tool/args from the request body. Header/body mismatch
+	// details are retained on the Finding without changing oracle comparisons.
 	obs.Method, obs.ToolName, obs.ArgsNormalized = interpretBody(body)
 	obs.ArgsHash = hashArgs(obs.ArgsNormalized)
 	obs.RequestID = requestIDFromBody(body)
 	return obs
+}
+
+func mismatchedHeaderField(headers []HeaderInput, obs oracle.Observation) string {
+	var fields []string
+	for _, header := range headers {
+		if len(header.Values) == 0 {
+			continue
+		}
+		switch {
+		case strings.EqualFold(header.Name, "Mcp-Name") && header.Values[0] != obs.ToolName:
+			fields = append(fields, "Mcp-Name")
+		case strings.EqualFold(header.Name, "Mcp-Method") && header.Values[0] != obs.Method:
+			fields = append(fields, "Mcp-Method")
+		}
+	}
+	return strings.Join(fields, ",")
 }
 
 func mcpURL(baseURL string) (string, error) {
@@ -345,47 +459,20 @@ func hashArgs(argsNorm string) string {
 // Report renders a human-readable summary of Engine B findings.
 func Report(findings []Finding) string {
 	if len(findings) == 0 {
-		return "No cases run.\n"
+		return style.Title("mcp-desync · engineb") + "\nNo cases run.\n"
 	}
-	tierCounts := make(map[oracle.DisagreementTier]int, len(findings))
-	reported := 0
-	for _, f := range findings {
-		tierCounts[f.Tier]++
-		if f.Tier > oracle.TierNone {
-			reported++
-		}
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "Cases: %d\n", len(findings))
-	fmt.Fprintf(&b, "Disagreements: %d/%d", reported, len(findings))
-	if reported > 0 {
-		var parts []string
-		for tier := oracle.TierSyntactic; tier <= oracle.TierExploitable; tier++ {
-			if count := tierCounts[tier]; count > 0 {
-				parts = append(parts, fmt.Sprintf("%s=%d", tier, count))
-			}
-		}
-		fmt.Fprintf(&b, " (%s)", strings.Join(parts, ", "))
-	}
-	b.WriteString("\n\n")
-	if reported == 0 {
-		b.WriteString("No disagreements across all cases.\n")
-		return b.String()
-	}
-	tw := tabwriter.NewWriter(&b, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "TIER\tLABEL\tDETAIL")
+	rows := make([][]string, 0, len(findings))
 	for _, f := range findings {
 		if f.Tier <= oracle.TierNone {
 			continue
 		}
-		fmt.Fprintf(tw, "%s\t%s\tgateway=%s backend=%s\n", f.Tier, f.TestCase.Label, f.GatewayObs.AuthorizationResult, f.BackendObs.AuthorizationResult)
+		rows = append(rows, []string{
+			f.Tier.String(),
+			f.TestCase.Label,
+			"gateway, backend",
+			reportSummary(f),
+		})
 	}
-	_ = tw.Flush()
-	return b.String()
+	return style.Title("mcp-desync · engineb") + "\n" +
+		style.FindingsTable([]string{"Tier", "Label", "Targets", "Summary"}, rows) + "\n"
 }
-
-// ensure imports used
-var (
-	_ = sort.Strings
-	_ = errors.New
-)

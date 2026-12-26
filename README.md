@@ -16,6 +16,19 @@ diverge. mcp-desync exists to find and prove cases where they do.
 
 ![mcp-desync banner and run output](docs/images/banner-run.png)
 
+```
++------------------+     +---------------------------+
+|                  |     | Engine A: Go SDK,         |
+|                  |---->| Python SDK (direct,       |--+
+|     Mutation     |     | stdio)                    |  |     +------------+     +------------+     +--------------------+     +--------+
+|     Generator    |     |                           |---->   | Oracle     |---->| Minimizer  |---->|  Calibration Gate  |---->| Report |
+|                  |     +---------------------------+  |     +------------+     +------------+     +--------------------+     +--------+
+|                  |---->| Engine B: Gateway,        |--+
+|                  |     | Backend (Streamable HTTP) |
++------------------+     +---------------------------+
+```
+
+
 ## How it works
 
 mcp-desync models every observed request as a structured tuple: protocol
